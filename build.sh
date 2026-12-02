@@ -73,7 +73,7 @@ zipalign -f -p 4 "$APK" "$ALIGNED"
 
 echo "==> 7/7 签名（仅 v2 + v3）"
 # 密钥必须放在 $OUT 之外，否则每次 clean 都会删掉，导致签名变化、覆盖安装被拒
-KS=$PROJ/keystore.jks
+KS=${RG_KEYSTORE:-$PROJ/keystore.jks}
 if [ ! -f "$KS" ]; then
     keytool -genkeypair -v -keystore "$KS" -alias rg \
         -keyalg RSA -keysize 2048 -validity 10000 \
