@@ -56,10 +56,19 @@ probe_aapt2() {
     printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' \
         '<resources><string name="probe">x</string></resources>' \
         > "$tmp/res/values/p.xml"
-    # 能 compile 且能 link（读取平台资源表）才算可用
+    # 探测必须自包含：用一个只引用自身资源的最小 Manifest，
+    # 不能用项目真实 Manifest（它引用 @string/app_name 等，会因资源缺失而误判失败）
+    cat > "$tmp/AndroidManifest.xml" <<'PROBE'
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="probe.app">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <application android:label="@string/probe" />
+</manifest>
+PROBE
     if "$bin" compile --dir "$tmp/res" -o "$tmp/c.zip" >/dev/null 2>&1 &&
        "$bin" link -o "$tmp/o.apk" -I "$PLATFORM" \
-            --manifest "$PROJ/app/src/main/AndroidManifest.xml" \
+            --manifest "$tmp/AndroidManifest.xml" \
             "$tmp/c.zip" >/dev/null 2>&1; then
         rm -rf "$tmp"
         return 0
@@ -80,23 +89,40 @@ D8="$BT/d8"
 [ -x "$D8" ] || { echo "错误：找不到 d8" >&2; exit 1; }
 
 # 这些工具在 aarch64 上可能是 x86 二进制，逐个探测可用性
-pick_tool() {
-    # $1=首选路径，其余为候选；打印第一个能执行的
+# zipalign 没有可靠的版本探测，直接用一个小 zip 试跑一次
+pick_zipalign() {
+    local c tmp
     for c in "$@"; do
         [ -z "$c" ] && continue
-        if [ -x "$c" ]; then
-            if "$c" --version >/dev/null 2>&1 || "$c" version >/dev/null 2>&1; then
+        [ -x "$c" ] || command -v "$c" >/dev/null 2>&1 || continue
+        tmp=$(mktemp -d)
+        printf 'x' > "$tmp/a"
+        ( cd "$tmp" && zip -q t.zip a ) 2>/dev/null
+        if [ -f "$tmp/t.zip" ] &&
+           "$c" -f -p 4 "$tmp/t.zip" "$tmp/o.zip" >/dev/null 2>&1; then
+            rm -rf "$tmp"; echo "$c"; return 0
+        fi
+        rm -rf "$tmp"
+    done
+    return 1
+}
+
+# apksigner 是 java 脚本，支持 --version
+pick_apksigner() {
+    local c
+    for c in "$@"; do
+        [ -z "$c" ] && continue
+        if [ -x "$c" ] || command -v "$c" >/dev/null 2>&1; then
+            if "$c" --version >/dev/null 2>&1; then
                 echo "$c"; return 0
             fi
-        elif command -v "$c" >/dev/null 2>&1; then
-            echo "$(command -v "$c")"; return 0
         fi
     done
     return 1
 }
 
-ZIPALIGN=$(pick_tool "$BT/zipalign" "$(command -v zipalign 2>/dev/null)") || ZIPALIGN=""
-APKSIGNER=$(pick_tool "$BT/apksigner" "$(command -v apksigner 2>/dev/null)") || APKSIGNER=""
+ZIPALIGN=$(pick_zipalign "$BT/zipalign" "$(command -v zipalign 2>/dev/null)") || ZIPALIGN=""
+APKSIGNER=$(pick_apksigner "$BT/apksigner" "$(command -v apksigner 2>/dev/null)") || APKSIGNER=""
 echo "zipalign  : ${ZIPALIGN:-不可用，将跳过对齐}"
 echo "apksigner : ${APKSIGNER:-不可用，将输出未签名包}"
 
