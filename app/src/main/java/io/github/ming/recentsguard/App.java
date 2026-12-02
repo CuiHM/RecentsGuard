@@ -2,6 +2,7 @@ package io.github.ming.recentsguard;
 
 import android.app.Application;
 import android.os.Build;
+import android.util.Log;
 
 import java.io.File;
 import java.io.PrintWriter;
@@ -11,12 +12,16 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * 全局崩溃捕获：把未捕获异常写到外部文件，便于在没有 adb 的环境下定位问题。
- * 刻意不依赖任何三方库，且自身绝不抛异常。
+ * 全局崩溃捕获。
+ *
+ * 关键点：日志必须写到**应用私有目录**。
+ * Android 11+ 分区存储下，普通应用无法直接写 /sdcard，之前的实现因此静默失败，
+ * crash.txt 一直停留在旧内容，导致无法定位崩溃。
  */
 public class App extends Application {
 
-    private static final String DIR = "/sdcard/Download/DSH-Go/RecentsGuard";
+    private static final String TAG = "RecentsGuard";
+    private static final String FILE = "crash.txt";
 
     @Override
     public void onCreate() {
@@ -47,12 +52,28 @@ public class App extends Application {
         pw.println();
         e.printStackTrace(pw);
         pw.flush();
+        String text = sw.toString();
 
-        File dir = new File(DIR);
-        if (!dir.exists()) dir.mkdirs();
-        File f = new File(dir, "crash.txt");
-        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false)) {
-            fos.write(sw.toString().getBytes("UTF-8"));
+        // 双保险 1：logcat（部分 ROM 会过滤，但成本为零）
+        Log.e(TAG, text);
+
+        // 双保险 2：私有目录，一定能写
+        try {
+            File f = new File(getFilesDir(), FILE);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false)) {
+                fos.write(text.getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {}
+
+        // 双保险 3：尽力再写一份到外部目录，成功与否不影响
+        try {
+            File ext = getExternalFilesDir(null);
+            if (ext != null) {
+                File f2 = new File(ext, FILE);
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f2, false)) {
+                    fos.write(text.getBytes("UTF-8"));
+                }
+            }
         } catch (Throwable ignored) {}
     }
 }

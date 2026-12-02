@@ -54,11 +54,29 @@ if (isExcludeFromRecents) {
 
 `getTopVisibleActivity() != null` 时返回可见。所以效果是「**切走后隐藏**」，而不是「立刻消失」。这是 AOSP 的设计，不是缺陷。
 
-### 为什么桌面图标重进不会丢
+### 为什么桌面启动不可靠
 
-`setExcludeFromRecents` 改的是 **base intent**，而 base intent 绑定在 task 上。任务复用时，新的启动 Intent 不会覆盖它。
+`setExcludeFromRecents` 改的是 **base intent**，而 base intent 绑定在 task 上。理论上任务复用时新的启动 Intent 不会覆盖它。
 
-实测确认：带 flag 创建任务后，用标准 `MAIN/LAUNCHER` Intent 重进，`LaunchState: UNKNOWN`（复用而非新建），`flg` 保持 `0x10800000`。
+**但实践中这个前提经常不成立。** 桌面启动的 Intent 通常带有
+`FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`（`0x00200000`）。一旦系统因此执行任务重置，
+就会**丢弃 base intent 上积累的修改**，我们加进去的 flag 也随之丢失。
+重置后任务的 `rootWasReset` 会变成 `true`。
+
+```
+# 重置过的任务（flag 已丢失）
+Task{... #35630 A=10520:com.tencent.mm}
+  intent={... flg=0x10300000 ...}     ← 无 EXCLUDE_FROM_RECENTS
+  rootWasReset=true
+```
+
+这是 `ActivityStarter` 的系统行为，第三方无法拦截。因此：
+
+- **从 App 内点「接管」是唯一能可靠建立隐藏状态的方式**
+- 接管成功后、且任务未被重置期间，从桌面启动会复用同一任务，flag 有效
+- 一旦任务被重置或销毁，隐藏就会失效，需要重新接管
+
+换句话说，**「接管」是一次性动作，不是一次性设置**。
 
 ---
 
@@ -203,6 +221,15 @@ Shizuku 不可用时，会降级为直接 `startActivity`。此模式下：
 ### 5. 重启后需重新接管
 
 任务表在重启时重建，flag 不保留（这是预期行为，不是 bug）。
+
+### 6. 任务存活但 flag 已丢时，无法就地修复
+
+如果任务仍然存在、进程也还活着，但 flag 因为任务重置而丢失，此时：
+
+- 从 App 点「接管」无法修好 —— 任务会被复用，base intent 不能就地修改
+- 唯一办法是先划掉卡片（等于结束进程）再重新接管
+
+这是 `base intent` 只在任务创建时写入这一设计决定的直接后果。
 
 ---
 
@@ -355,6 +382,35 @@ base64 -w0 keystore.jks   # 复制输出，粘贴到 Secrets
 | `moe.shizuku.manager.permission.API_V23` | Shizuku 通信 |
 
 **本应用不申请 Root，不修改系统设置，不写系统文件。** 所有操作只通过 shell 执行 `am start` 和只读的 `dumpsys`。
+
+---
+
+## 更新记录
+
+### 0.1.2
+
+修复三个实测发现的问题：
+
+- **守护名单只保存第一个应用**：`SharedPreferences.getStringSet()` 返回内部集合的同一引用，
+  原地 `add` 后写回，diff 判定无变化导致静默丢弃。改为读取时复制副本。
+- **守护巡检会杀掉目标进程**：原实现用 `cmd activity stack remove` 重建任务。
+  改为非破坏性地重新投递带 flag 的启动意图。
+- **前台服务启动导致崩溃**：`startForeground()` 请求的类型与 Manifest 声明不一致时抛
+  `SecurityException`，且未捕获。改为按类型逐级回退并捕获异常。
+- **崩溃日志写不进去**：原先写 `/sdcard/Download/`，Android 11+ 分区存储下普通应用无权写入。
+  改到应用私有目录，并同时输出到 logcat。
+
+同时修正了文档中关于「桌面启动不会丢 flag」的错误结论（见上文）。
+
+### 0.1.1
+
+- 前台服务类型从 `dataSync` 改为 `specialUse`：前者在 Android 15+ 有累计 6 小时上限，
+  超时后系统强制停止，守护巡检会静默失效。
+- 主题改用自定义 `AppTheme`（DayNight + windowNoTitle），跟随系统深色模式。
+
+### 0.1.0
+
+首个发布版本。
 
 ---
 

@@ -36,9 +36,18 @@ final class GuardEngine {
                 .edit().putBoolean(KEY_HIDE_SELF, v).apply();
     }
 
+    /**
+     * 读取守护名单。
+     *
+     * 必须返回副本：SharedPreferences.getStringSet() 返回的是内部集合的同一个引用，
+     * 直接往里 add 会让"写入前"和"写入后"是同一个对象，diff 认为没变化，导致保存丢失。
+     * 这是"只能接管第一个应用"的根因。
+     */
     static Set<String> targets(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        return sp.getStringSet(KEY_TARGETS, new java.util.HashSet<>());
+        Set<String> stored = sp.getStringSet(KEY_TARGETS, null);
+        if (stored == null) return new java.util.HashSet<>();
+        return new java.util.HashSet<>(stored);
     }
 
     static void setTargets(Context ctx, Set<String> pkgs) {
@@ -91,31 +100,27 @@ final class GuardEngine {
                 rep.healthy++;
                 continue;
             }
-            // flag 丢了
-            if (!LaunchProxy.hasForegroundService(pkg)) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": flag 丢失但无前台服务，跳过以免杀进程");
-                continue;
-            }
+            // flag 丢了：任务还在，进程通常也活着。
+            // 非破坏性修复：不带 CLEAR_TASK 地重新投递一个带 flag 的启动意图。
+            // 若任务被复用，base intent 不会更新；但若系统因此重建任务，
+            // 新任务就会带上 flag，且不会主动杀进程（不用 stack remove）。
             String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
             if (comp == null) {
                 rep.skipped++;
                 rep.notes.add(pkg + ": 找不到入口，跳过");
                 continue;
             }
-            ShizukuShell.exec("cmd activity stack remove " + t.taskId);
-            try { Thread.sleep(700); } catch (InterruptedException ignored) {}
-            ShizukuShell.Result r = ShizukuShell.exec(
-                    "am start -W -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
-                    20000);
-            try { Thread.sleep(600); } catch (InterruptedException ignored) {}
+            ShizukuShell.exec(
+                    "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
+                    15000);
+            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
             TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scan(), pkg);
             if (now != null && now.excluded()) {
                 rep.repaired++;
-                rep.notes.add(pkg + ": 已修复");
+                rep.notes.add(pkg + ": 已重新带上隐藏标记");
             } else {
                 rep.skipped++;
-                rep.notes.add(pkg + ": 修复失败");
+                rep.notes.add(pkg + ": 任务被复用，标记无法就地更新（需从 App 重新接管）");
             }
         }
         Log.d(TAG, "巡检完成 checked=" + rep.checked + " repaired=" + rep.repaired);

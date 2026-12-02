@@ -34,7 +34,16 @@ public class GuardService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startAsForeground();
+        try {
+            startAsForeground();
+        } catch (Throwable t) {
+            // 前台服务启动失败时不能让进程崩溃；退回普通服务继续跑一轮巡检
+            android.util.Log.e("RecentsGuard", "startForeground 失败", t);
+            try {
+                stopSelf();
+            } catch (Throwable ignored) {}
+            return START_NOT_STICKY;
+        }
         handler.removeCallbacks(loop);
         handler.post(loop);
         return START_STICKY;
@@ -51,16 +60,26 @@ public class GuardService extends Service {
                 .setContentText("正在维持已接管应用的卡片状态")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setOngoing(true);
+
+        // 关键：请求的类型必须与 AndroidManifest 中声明的一致，
+        // 否则 startForeground 会抛 SecurityException。
+        // 降级构建的 Manifest 是 dataSync，CI 构建是 specialUse，
+        // 这里按声明去尝试，失败则逐级回退。
         if (Build.VERSION.SDK_INT >= 34) {
-            // specialUse：不带 6 小时超时限制（dataSync 在 Android 15+ 会被限时）
-            startForeground(NOTI_ID, b.build(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTI_ID, b.build(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTI_ID, b.build());
+            try {
+                startForeground(NOTI_ID, b.build(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                return;
+            } catch (Throwable ignored) {}
         }
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                startForeground(NOTI_ID, b.build(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                return;
+            } catch (Throwable ignored) {}
+        }
+        startForeground(NOTI_ID, b.build());
     }
 
     private String ensureChannel() {
