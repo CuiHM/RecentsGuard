@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      继承 DayNight 以跟随系统深色模式，同时用 windowNoTitle 去掉 ActionBar。
+      （android-29 及更早没有 Theme.DeviceDefault.DayNight.NoActionBar 这个现成主题）
+    -->
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+    </style>
+</resources>

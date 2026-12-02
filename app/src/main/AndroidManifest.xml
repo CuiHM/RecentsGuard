@@ -25,7 +25,7 @@
         android:allowBackup="false"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/AppTheme">
 
         <meta-data
             android:name="moe.shizuku.client.V3_SUPPORT"
@@ -51,8 +51,12 @@
         <service
             android:name=".GuardService"
             android:exported="false"
-            android:foregroundServiceType="dataSync"
-            android:stopWithTask="false" />
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="维护已接管应用的最近任务可见性，周期性只读检查，不进行网络或磁盘同步" />
+        </service>
 
         <receiver
             android:name=".BootReceiver"

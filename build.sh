@@ -187,7 +187,24 @@ else
         echo "错误：降级构建需要 android-29 平台库（$PLATFORM29）" >&2
         exit 1
     fi
-    aapt package -f -M "$MANIFEST" -S "$PROJ/app/src/main/res" \
+    # aapt v0.2 读不懂 specialUse（API 34 常量）和自定义 style 的 DayNight 组合，
+    # 因此在降级构建时对 Manifest 的临时副本做替换，源码保持标准写法。
+    # 后果：本地 APK 不跟随深色主题；Android 15+ 上守护服务会在 6 小时后被限时。
+    # CI 使用完整 aapt2，产物不带这些限制。
+    DEGRADED_DIR=$BUILD/degraded
+    mkdir -p "$DEGRADED_DIR"
+    DEGRADED_MANIFEST=$DEGRADED_DIR/AndroidManifest.xml
+    python3 - "$MANIFEST" "$DEGRADED_MANIFEST" <<'PATCH'
+import sys, pathlib
+src, dst = sys.argv[1], sys.argv[2]
+s = pathlib.Path(src).read_text(encoding='utf-8')
+s = s.replace('android:foregroundServiceType="specialUse"',
+              'android:foregroundServiceType="dataSync"')
+s = s.replace('android:theme="@style/AppTheme"',
+              'android:theme="@android:style/Theme.DeviceDefault.NoActionBar"')
+pathlib.Path(dst).write_text(s, encoding='utf-8')
+PATCH
+    aapt package -f -M "$DEGRADED_MANIFEST" -S "$PROJ/app/src/main/res" \
         -I "$PLATFORM29" -F "$BUILD/base.apk"
 fi
 

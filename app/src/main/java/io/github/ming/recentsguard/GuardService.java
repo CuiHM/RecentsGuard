@@ -51,9 +51,11 @@ public class GuardService extends Service {
                 .setContentText("正在维持已接管应用的卡片状态")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setOngoing(true);
-        if (Build.VERSION.SDK_INT >= 29) {
-            // Manifest 声明的是 dataSync；specialUse 是 API 34 常量，
-            // 本机构建链（aapt v0.2）不支持，故统一用 dataSync。
+        if (Build.VERSION.SDK_INT >= 34) {
+            // specialUse：不带 6 小时超时限制（dataSync 在 Android 15+ 会被限时）
+            startForeground(NOTI_ID, b.build(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTI_ID, b.build(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         } else {
