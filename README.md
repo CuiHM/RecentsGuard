@@ -69,6 +69,9 @@ if (isExcludeFromRecents) {
 1. 安装 [Shizuku](https://shizuku.rikka.app/)，并通过 ADB 或 Root 启动服务
 2. 安装本应用，打开，点「授权 Shizuku」并允许
 
+> **从测试版升级**：0.1.0 早期测试包使用的签名与当前版本不同，
+> 如果你的设备上装过测试包，需要先卸载再安装。之后所有版本都可直接覆盖升级。
+
 ### 接管单个应用
 
 列表里找到应用，点「**接管**」。成功后 Toast 会显示 `已接管，flag=0x10800000`。
@@ -230,18 +233,51 @@ zipalign + apksigner                        → 对齐与签名（v2 + v3）
 | 前台服务类型 | `specialUse`（API 34） | `dataSync` |
 | `versionCode` | 手动维护 | 每次构建自增 |
 
-### 签名
+### Shizuku 依赖（三个都要）
 
-密钥位于项目根目录 `keystore.jks`（**不在 `build/` 内**，避免被清理）。
+`build.sh` 从本地路径读取：
 
-> 早期版本曾把密钥放在 `build/` 目录，被 `rm -rf` 清掉后每次重建都生成新密钥，导致覆盖安装提示签名不一致。已修复。
+```
+/tmp/shizuku-api/classes.jar        # dev.rikka.shizuku:api
+/tmp/shizuku-provider.jar           # dev.rikka.shizuku:provider
+/tmp/shizuku-aidl.jar               # dev.rikka.shizuku:aidl
+```
+
+没有 Gradle 时需要先手动下载：
 
 ```bash
-# 查看当前指纹
+M=https://repo1.maven.org/maven2/dev/rikka/shizuku
+curl -sLo api.aar      $M/api/13.1.5/api-13.1.5.aar
+curl -sLo provider.aar $M/provider/13.1.5/provider-13.1.5.aar
+curl -sLo aidl.aar     $M/aidl/13.1.5/aidl-13.1.5.aar
+for f in api provider aidl; do unzip -o -q $f.aar classes.jar -d $f; done
+```
+
+然后修改 `build.sh` 顶部的三个变量指向解出的 `classes.jar`。
+
+**漏掉 `aidl` 会在运行时崩溃**，因为 `moe.shizuku.server` 包不在 `api` 里，
+而 `Shizuku$1` 必须继承 `IShizukuApplication.Stub`。
+
+### 签名
+
+密钥默认位于项目根目录 `keystore.jks`（**不在 `build/` 内**，避免被 `rm -rf` 清理）。
+
+> 早期版本曾把密钥放在 `build/` 目录，被清理后每次重建都生成新密钥，导致覆盖安装提示签名不一致。已修复。
+
+可以用环境变量指定密钥位置：
+
+```bash
+RG_KEYSTORE=/path/to/your.jks ./build.sh
+```
+
+查看当前产物指纹：
+
+```bash
 keytool -list -v -keystore keystore.jks -alias rg -storepass recentsguard
 ```
 
-**发布到 GitHub 前请删除 `keystore.jks`，改用你自己的密钥。**
+**注意**：仓库中的 `keystore.jks` 已被 `.gitignore` 排除，不会提交。
+自行构建发布版时，请使用你自己的密钥，否则无法覆盖升级他人已安装的版本。
 
 ---
 
