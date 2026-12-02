@@ -1,0 +1,23 @@
+# 构建产物
+build/
+*.apk
+*.aab
+
+# 签名密钥（切勿提交）
+keystore.jks
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.gradle/
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 临时文件
+*.log
+*.tmp
