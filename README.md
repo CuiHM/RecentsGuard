@@ -225,13 +225,25 @@ zipalign + apksigner                        → 对齐与签名（v2 + v3）
 
 产物在 `build/RecentsGuard.apk`。
 
-### 构建约束导致的降级
+### 构建环境的差异
 
-| 项目 | 标准做法 | 本项目 |
+源码使用标准写法（`specialUse` + DayNight 主题）。但在 aarch64 上构建时，
+`aapt2` 无法运行，脚本会降级到 `aapt v0.2`，而后者读不懂 `specialUse`
+（API 34 常量）和自定义主题，因此**降级构建会对 Manifest 的临时副本做替换**，
+源码本身保持不变。
+
+| 项目 | 标准（CI 产物） | 降级（aarch64 本地产物） |
 |---|---|---|
-| 主题 | `Theme.DeviceDefault.DayNight.NoActionBar` | `Theme.DeviceDefault.NoActionBar`（不跟随深色） |
-| 前台服务类型 | `specialUse`（API 34） | `dataSync` |
-| `versionCode` | 手动维护 | 每次构建自增 |
+| 前台服务类型 | `specialUse`，不受限时 | `dataSync`，**Android 15+ 满 6 小时会被系统停止** |
+| 主题 | 跟随系统深色模式 | 固定浅色 |
+| 构建工具 | `aapt2` | `aapt v0.2` |
+
+**请优先使用 GitHub Actions 的产物**，它走完整工具链，没有上述限制。
+
+> 为什么 `dataSync` 会产生实际问题：Android 15 起，`dataSync` 类型的
+> 前台服务在 24 小时内累计运行满 6 小时，系统会调用 `onTimeout()` 并强制停止。
+> 守护服务因此会在 6 小时后静默失效，卡片重新显现而用户毫无感知。
+> 这正是切换到 `specialUse` 的原因。
 
 ### Shizuku 依赖（三个都要）
 
@@ -254,6 +266,15 @@ for f in api provider aidl; do unzip -o -q $f.aar classes.jar -d $f; done
 ```
 
 然后修改 `build.sh` 顶部的三个变量指向解出的 `classes.jar`。
+
+各依赖缺失的后果：
+
+| artifact | 内容 | 缺失后果 |
+|---|---|---|
+| `dev.rikka.shizuku:api` | `rikka.shizuku.Shizuku` | 无法调用 |
+| `dev.rikka.shizuku:provider` | `ShizukuProvider` | binder 收不到，`pingBinder()` 永远 false |
+| `dev.rikka.shizuku:aidl` | `moe.shizuku.server.*` | `Shizuku.<clinit>` 抛 `NoClassDefFoundError` |
+
 
 **漏掉 `aidl` 会在运行时崩溃**，因为 `moe.shizuku.server` 包不在 `api` 里，
 而 `Shizuku$1` 必须继承 `IShizukuApplication.Stub`。
@@ -281,6 +302,48 @@ keytool -list -v -keystore keystore.jks -alias rg -storepass recentsguard
 
 ---
 
+## 自动构建与发布
+
+仓库配置了 GitHub Actions（[.github/workflows/build.yml](.github/workflows/build.yml)）。
+
+| 触发条件 | 行为 |
+|---|---|
+| 推送到 `master` | 构建并上传 APK 到 Actions 产物（保留 30 天） |
+| 打 tag（`v*`） | 构建并**自动发布 Release**，APK 可直接下载 |
+| Pull Request | 仅构建验证，不发布 |
+
+发版流程：
+
+```bash
+git tag -a v0.1.2 -m "说明"
+git push origin v0.1.2
+```
+
+无需手动上传 APK，CI 会用 tag 名作为版本号。
+
+### 签名密钥
+
+CI 通过仓库的 **Actions Secrets** 注入密钥，不进入代码库：
+
+| Secret 名 | 内容 |
+|---|---|
+| `KEYSTORE_BASE64` | `base64 -w0 keystore.jks` 的输出 |
+| `KEYSTORE_PASSWORD` | 密钥库口令 |
+| `KEY_ALIAS` | 密钥别名 |
+
+未配置 `KEYSTORE_BASE64` 时仍可构建，但产出的是未签名 APK。
+
+上传密钥：
+
+```bash
+base64 -w0 keystore.jks   # 复制输出，粘贴到 Secrets
+```
+
+> 密钥一旦泄露，任何人都能签出可覆盖安装的恶意更新。
+> 务必使用私有密钥，且只存放在 Actions Secrets 与你自己的离线备份中。
+
+---
+
 ## 权限说明
 
 | 权限 | 用途 |
@@ -292,31 +355,6 @@ keytool -list -v -keystore keystore.jks -alias rg -storepass recentsguard
 | `moe.shizuku.manager.permission.API_V23` | Shizuku 通信 |
 
 **本应用不申请 Root，不修改系统设置，不写系统文件。** 所有操作只通过 shell 执行 `am start` 和只读的 `dumpsys`。
-
----
-
-## 篇幅说明：Shizuku 依赖
-
-Shizuku 的 API 分散在三个 Maven artifact 中，缺一不可：
-
-| artifact | 内容 | 缺失后果 |
-|---|---|---|
-| `dev.rikka.shizuku:api` | `rikka.shizuku.Shizuku` | 无法调用 |
-| `dev.rikka.shizuku:provider` | `ShizukuProvider` | binder 收不到，`pingBinder()` 永远 false |
-| `dev.rikka.shizuku:aidl` | `moe.shizuku.server.*` | `Shizuku.<clinit>` 抛 `NoClassDefFoundError` |
-
-第三个最容易漏，因为 `api` 的 jar 里 `moe/shizuku/server` 是 **0 个类**，而 `Shizuku$1` 必须继承 `IShizukuApplication.Stub`。缺了它，provider 收到 binder 时会直接崩溃。
-
-另需在 manifest 中声明：
-
-```xml
-<provider
-    android:name="rikka.shizuku.ShizukuProvider"
-    android:authorities="你的包名.shizuku"
-    android:exported="true" />
-```
-
-authority 必须是 `<包名>.shizuku`，这是 `ShizukuProvider` 内部拼接的固定格式。
 
 ---
 
