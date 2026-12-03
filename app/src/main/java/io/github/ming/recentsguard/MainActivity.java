@@ -66,7 +66,16 @@ public class MainActivity extends Activity {
                 hideSelfSwitch.setOnCheckedChangeListener((b, c) -> onToggleHideSelf(c));
             }
         }
+        // 从 SP 同步守护勾选状态（跨页删守护后内存要跟上）
+        syncSelected();
         refreshStatus();
+    }
+
+    /** 轻量同步：从 SP 回拉守护名单到内存勾选，不重跑 loadApps。 */
+    private void syncSelected() {
+        Set<String> t = GuardEngine.targets(this);
+        for (AppEntry e : all) e.selected = t.contains(e.pkg);
+        adapter.notifyDataSetChanged();
     }
 
     private View buildUi() {
@@ -182,9 +191,6 @@ public class MainActivity extends Activity {
             }
             // 用当前勾选状态覆盖守护名单
             GuardEngine.setTargets(this, checked);
-            // 执行后清除所有勾选状态，避免下次误增
-            for (AppEntry e : all) e.selected = false;
-            adapter.notifyDataSetChanged();
 
             Intent svc = new Intent(this, GuardService.class);
             if (android.os.Build.VERSION.SDK_INT >= 26) {
