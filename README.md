@@ -452,4 +452,3 @@ DN:      CN=RecentsGuard, OU=Dev, O=DSH, C=CN
 ```bash
 apksigner verify --print-certs RecentsGuard.apk
 ```
-
