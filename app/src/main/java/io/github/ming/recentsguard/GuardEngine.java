@@ -13,7 +13,7 @@ import java.util.Set;
  *
  * 策略（保守）：
  * - 只处理用户显式配置为「保持」的应用
- * - 只在任务存在但 flag 丢失、且进程有前台服务时才重建
+ * - 只在任务存在但 flag 丢失时尝试就地修复，不启动 Activity
  * - 宁可不动，也不杀进程
  */
 final class GuardEngine {
@@ -91,48 +91,29 @@ final class GuardEngine {
         for (String pkg : targets) {
             rep.checked++;
             TaskScanner.TaskInfo t = TaskScanner.find(tasks, pkg);
-            if (t == null) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": 无任务，不动（重建会冷启）");
-                continue;
-            }
-            if (t.excluded()) {
+            if (t != null && t.excluded()) {
+                // 任务存在且 flag 正常 → 不动
                 rep.healthy++;
                 continue;
             }
-            // flag 丢了（通常是桌面启动触发 RESET_TASK_IF_NEEDED）。
-            // 优先用私有 API 就地补，不重建、不杀进程 —— 这正是 RecentsHider 的做法。
-            int r = LaunchProxy.setExcluded(ctx, t.taskId, true);
-            if (r == TaskApi.OK) {
+
+            // 后台巡检不得启动 Activity：隐藏标记不能保证启动过程不抢屏。
+            // 无任务也不代表进程已死，不据此冷启动应用。
+            if (t == null) {
+                rep.skipped++;
+                rep.notes.add(pkg + ": 无任务，等待用户主动启动");
+                continue;
+            }
+            int result = LaunchProxy.setExcluded(ctx, t.taskId, true);
+            if (result == TaskApi.OK) {
                 rep.repaired++;
                 rep.notes.add(pkg + ": 已就地补回隐藏标记");
-                continue;
-            }
-            if (r == TaskApi.FAILED) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": 私有 API 调用失败");
-                continue;
-            }
-            // NOT_SUPPORTED：退回带 flag 冷启动
-            String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
-            if (comp == null) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": 找不到入口，跳过");
-                continue;
-            }
-            ShizukuShell.exec(
-                    "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
-                    15000);
-            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-            TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scan(), pkg);
-            if (now != null && now.excluded()) {
-                rep.repaired++;
-                rep.notes.add(pkg + ": 已重新带上隐藏标记");
             } else {
                 rep.skipped++;
-                rep.notes.add(pkg + ": 私有 API 不可用且任务被复用，需手动接管");
+                rep.notes.add(pkg + ": 无法就地修复，请手动接管（不会自动打开应用）");
             }
         }
         return rep;
     }
+
 }
