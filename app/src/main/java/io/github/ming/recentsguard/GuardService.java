@@ -6,7 +6,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
+import android.os.HandlerThread;
 
 /**
  * 前台服务，定期巡检已接管任务的 flag。
@@ -17,18 +17,24 @@ public class GuardService extends Service {
     private static final long INTERVAL_MS = 90_000L;
     private static final int NOTI_ID = 1001;
 
+    private HandlerThread worker;
+    private volatile boolean destroyed;
     private Handler handler;
     private Runnable loop;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        handler = new Handler(Looper.getMainLooper());
+        worker = new HandlerThread("RecentsGuard-patrol");
+        worker.start();
+        handler = new Handler(worker.getLooper());
         loop = () -> {
             try {
                 GuardEngine.runOnce(getApplicationContext());
-            } catch (Throwable ignored) {}
-            handler.postDelayed(loop, INTERVAL_MS);
+            } catch (Throwable t) {
+                android.util.Log.e("RecentsGuard", "巡检失败", t);
+            }
+            if (!destroyed) handler.postDelayed(loop, INTERVAL_MS);
         };
     }
 
@@ -97,7 +103,9 @@ public class GuardService extends Service {
 
     @Override
     public void onDestroy() {
+        destroyed = true;
         if (handler != null && loop != null) handler.removeCallbacks(loop);
+        if (worker != null) worker.quitSafely();
         super.onDestroy();
     }
 

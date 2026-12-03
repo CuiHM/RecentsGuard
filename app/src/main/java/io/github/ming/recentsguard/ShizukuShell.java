@@ -9,7 +9,7 @@ import rikka.shizuku.Shizuku;
 
 /**
  * 通过 Shizuku 以 shell(uid 2000) 身份执行命令。
- * 不修改系统任何数据，只调用 am 命令。
+ * 任务操作与用户明确请求的单应用 Doze 豁免。
  */
 final class ShizukuShell {
 

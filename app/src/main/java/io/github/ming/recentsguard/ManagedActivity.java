@@ -207,6 +207,10 @@ public class ManagedActivity extends Activity {
 
             row.addView(texts, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button protect = new Button(ManagedActivity.this);
+            protect.setText("后台保护");
+            protect.setOnClickListener(v -> BackgroundProtection.show(ManagedActivity.this, it.pkg));
+            row.addView(protect);
             return row;
         }
     }
