@@ -417,3 +417,25 @@ base64 -w0 keystore.jks   # 复制输出，粘贴到 Secrets
 ## 许可
 
 MIT
+
+---
+
+## 签名与版本升级
+
+本项目 CI 使用仓库 Secrets 中的签名密钥（`.gitignore` 中排除，不进入版本控制）签名。
+升级同名 APK 必须使用**同一证书**，否则 Android 系统会拒绝安装（提示「签名不一致」）。
+
+**官方签名证书指纹：**
+
+```
+SHA-256: 5a7451dd1cc194decccd844c5ad2aedabb5d41412ce048613afe9bece07b68ed
+SHA-1:   7cc2cfb0d2c32330b7c462789a56681529da9a7b
+DN:      CN=RecentsGuard, OU=Dev, O=DSH, C=CN
+```
+
+安装后可用以下命令验证当前 APK 是否由本证书签名：
+
+```bash
+apksigner verify --print-certs RecentsGuard.apk
+```
+
