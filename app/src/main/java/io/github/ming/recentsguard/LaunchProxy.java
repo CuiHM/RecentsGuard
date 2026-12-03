@@ -91,7 +91,7 @@ final class LaunchProxy {
 
     private static void launchViaShizuku(Context ctx, String pkg, String component,
                                          Mode mode, Callback cb, Handler h) {
-        List<TaskScanner.TaskInfo> tasks = TaskScanner.scan();
+        List<TaskScanner.TaskInfo> tasks = TaskScanner.scanAll();
         TaskScanner.TaskInfo existing = TaskScanner.find(tasks, pkg);
 
         // 路径 A：任务已存在 → 优先用私有 API 就地改标记（不重建、不杀进程）
@@ -121,7 +121,7 @@ final class LaunchProxy {
         List<TaskScanner.TaskInfo> lastScan = null;
         for (int i = 0; i < 4; i++) {
             sleep(i == 0 ? 700 : 900);
-            lastScan = TaskScanner.scan();
+            lastScan = TaskScanner.scanAll();
             after = TaskScanner.find(lastScan, pkg);
             if (after != null) break;
         }

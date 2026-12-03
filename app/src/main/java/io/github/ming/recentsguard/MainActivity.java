@@ -216,7 +216,7 @@ public class MainActivity extends Activity {
         toast("正在诊断…");
         new Thread(() -> {
             ShizukuShell.Result raw = ShizukuShell.exec("dumpsys activity recents");
-            List<TaskScanner.TaskInfo> parsed = TaskScanner.scan();
+            List<TaskScanner.TaskInfo> parsed = TaskScanner.scanAll();
             int lineCount = raw.out == null ? 0 : raw.out.split("\n").length;
             int recentLines = 0;
             if (raw.out != null) {

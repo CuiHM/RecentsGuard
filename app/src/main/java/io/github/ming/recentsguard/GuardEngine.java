@@ -87,7 +87,7 @@ final class GuardEngine {
             rep.notes.add("未配置目标应用");
             return rep;
         }
-        List<TaskScanner.TaskInfo> tasks = TaskScanner.scan();
+        List<TaskScanner.TaskInfo> tasks = TaskScanner.scanAll();
         for (String pkg : targets) {
             rep.checked++;
             TaskScanner.TaskInfo t = TaskScanner.find(tasks, pkg);
@@ -108,13 +108,13 @@ final class GuardEngine {
                     detail = "已就地补回隐藏标记";
                 } else {
                     // FAILED / NOT_SUPPORTED → 统一走 am start 兜底
-                    repaired = tryLaunchWithFlag(pkg);
+                    repaired = tryLaunchWithFlag(ctx, pkg);
                     detail = "私有 API " + (r == TaskApi.FAILED ? "调用失败" : "不支持")
                             + "，已静默拉起带隐藏标记";
                 }
             } else {
                 // task 不存在（进程已死）→ 静默拉起
-                repaired = tryLaunchWithFlag(pkg);
+                repaired = tryLaunchWithFlag(ctx, pkg);
                 detail = "无任务，已静默拉起带隐藏标记";
             }
 
@@ -130,14 +130,14 @@ final class GuardEngine {
     }
 
     /** 代发 am start -f EXCLUDE_FROM_RECENTS，静默拉起目标应用。 */
-    private static boolean tryLaunchWithFlag(String pkg) {
-        String comp = LaunchProxy.resolveLauncherActivity(null, pkg);
+    private static boolean tryLaunchWithFlag(android.content.Context ctx, String pkg) {
+        String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
         if (comp == null) return false;
         ShizukuShell.exec(
                 "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
                 15000);
         try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-        TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scan(), pkg);
+        TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scanAll(), pkg);
         return now != null && now.excluded();
     }
 }

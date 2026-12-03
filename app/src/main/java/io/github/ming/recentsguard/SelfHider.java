@@ -52,7 +52,7 @@ final class SelfHider {
 
     /** 取本应用当前任务的 taskId，拿不到返回 -1。 */
     private static int selfTaskId() {
-        List<TaskScanner.TaskInfo> all = TaskScanner.scan();
+        List<TaskScanner.TaskInfo> all = TaskScanner.scanAll();
         for (TaskScanner.TaskInfo t : all) {
             if (BuildConfig.PKG.equals(t.pkg)) return t.taskId;
         }

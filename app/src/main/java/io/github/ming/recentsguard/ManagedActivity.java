@@ -133,7 +133,7 @@ public class ManagedActivity extends Activity {
             PackageManager pm = getPackageManager();
             List<Item> tmp = new ArrayList<>();
             List<TaskScanner.TaskInfo> tasks = ShizukuShell.isAvailable()
-                    ? TaskScanner.scan() : new ArrayList<>();
+                    ? TaskScanner.scanAll() : new ArrayList<>();
             for (String pkg : targets) {
                 Item it = new Item();
                 it.pkg = pkg;
