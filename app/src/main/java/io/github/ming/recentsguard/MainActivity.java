@@ -162,6 +162,57 @@ public class MainActivity extends Activity {
 
         root.addView(selfRow);
 
+        // ---- 增强守护开关（默认关闭，开启时弹确认） ----
+        LinearLayout enhRow = new LinearLayout(this);
+        enhRow.setOrientation(LinearLayout.HORIZONTAL);
+        enhRow.setGravity(Gravity.CENTER_VERTICAL);
+        enhRow.setPadding(0, dp(4), 0, dp(8));
+
+        LinearLayout enhTexts = new LinearLayout(this);
+        enhTexts.setOrientation(LinearLayout.VERTICAL);
+        TextView enhTitle = new TextView(this);
+        enhTitle.setText("增强守护");
+        enhTitle.setTextSize(15);
+        enhTexts.addView(enhTitle);
+        TextView enhDesc = new TextView(this);
+        enhDesc.setTextSize(11);
+        enhDesc.setAlpha(0.65f);
+        enhDesc.setText("目标应用进程被杀时自动拉起，会短暂闪现然后切回你之前的页面");
+        enhTexts.addView(enhDesc);
+        enhRow.addView(enhTexts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        CheckBox enhSwitch = new CheckBox(this);
+        enhSwitch.setChecked(GuardEngine.enhancedGuard(this));
+        enhSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (checked) {
+                // 从关→开弹确认，用户点确定才真开
+                b.setOnCheckedChangeListener(null);
+                b.setChecked(false);  // 先弹回关，等确认再开
+                b.setOnCheckedChangeListener((bb, cc) -> onToggleEnhanced(bb, cc));
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("谨慎开启")
+                        .setMessage("当目标应用进程被杀时自动拉起，界面会短暂闪现，然后程序会尝试切回你之前正在使用的页面。\n\n"
+                                + "注意：系统可能在后台静默杀掉它，此时你不会有预期内的闪现。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("确定", (d, w) -> {
+                            GuardEngine.setEnhancedGuard(this, true);
+                            // UI 已设为关（上面 setChecked(false)），现在手动拉回
+                            b.setOnCheckedChangeListener(null);
+                            b.setChecked(true);
+                            b.setOnCheckedChangeListener((bb, cc) -> onToggleEnhanced(bb, cc));
+                            toast("已开启增强守护");
+                        })
+                        .show();
+            } else {
+                GuardEngine.setEnhancedGuard(this, false);
+                toast("已关闭增强守护");
+            }
+        });
+        enhRow.addView(enhSwitch);
+
+        root.addView(enhRow);
+
         searchEt = new EditText(this);
         searchEt.setHint("搜索应用");
         searchEt.setSingleLine(true);
@@ -203,6 +254,15 @@ public class MainActivity extends Activity {
         });
         root.addView(startBtn);
 
+        Button updateBtn = new Button(this);
+        updateBtn.setText("检查更新");
+        updateBtn.setOnClickListener(v -> UpdateManager.checkAndInstall(this,
+                new UpdateManager.Listener() {
+                    @Override public void onStatus(String s) { toast(s); }
+                    @Override public void onDone(String s) { toast(s); }
+                }));
+        root.addView(updateBtn);
+
         return root;
     }
 
@@ -231,6 +291,11 @@ public class MainActivity extends Activity {
             toast("已关闭。卡片恢复显示（同样可能需要重启本应用才完全生效）。");
         }
         refreshStatus();
+    }
+
+    /** 防止监听器嵌套递归的占位回调：真正的开关逻辑在上面的 setOnCheckedChangeListener 里。 */
+    private void onToggleEnhanced(android.widget.CompoundButton b, boolean c) {
+        GuardEngine.setEnhancedGuard(this, c);
     }
 
     private void registerShizukuListeners() {

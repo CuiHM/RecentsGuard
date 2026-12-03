@@ -6,6 +6,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,8 +26,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 已守护列表：展示守护名单里的应用，勾选后点「取消守护」即可移出。
- * 同时显示每个应用当前的真实任务状态（需要 Shizuku）。
+ * 已守护列表：展示守护名单里的应用，状态为四象限（进程存活/死亡 × 有/无卡片）。
+ * 每行提供「复活」和「后台保护」两个按钮，以及勾选后批量「取消守护」。
  */
 public class ManagedActivity extends Activity {
 
@@ -38,8 +40,11 @@ public class ManagedActivity extends Activity {
         String pkg;
         String label;
         boolean checked;
-        String state = "…"; // 任务状态描述
-        int flags;
+        boolean processAlive;   // pidof 进程是否活着
+        boolean hasTask;        // dumpsys activities 里是否有该包的 task
+        boolean excluded;       // task 的 EXCLUDE flag 是否设置
+        boolean shizukuAvail;   // 本次 reload 时 Shizuku 是否可用
+        String flags = "";
     }
 
     @Override
@@ -70,7 +75,7 @@ public class ManagedActivity extends Activity {
         root.addView(title);
 
         emptyTv = new TextView(this);
-        emptyTv.setText("还没有守护任何应用。\n回到首页勾选应用，点「守护」或「加入守护名单」。");
+        emptyTv.setText("还没有守护任何应用。\n回到首页勾选应用，点「应用变更并开启巡检」。");
         emptyTv.setTextSize(14);
         emptyTv.setPadding(0, dp(24), 0, dp(24));
         emptyTv.setVisibility(View.GONE);
@@ -132,27 +137,25 @@ public class ManagedActivity extends Activity {
         new Thread(() -> {
             PackageManager pm = getPackageManager();
             List<Item> tmp = new ArrayList<>();
-            List<TaskScanner.TaskInfo> tasks = ShizukuShell.isAvailable()
+            boolean shizuku = ShizukuShell.isAvailable();
+            List<TaskScanner.TaskInfo> tasks = shizuku
                     ? TaskScanner.scanAll() : new ArrayList<>();
             for (String pkg : targets) {
                 Item it = new Item();
                 it.pkg = pkg;
+                it.shizukuAvail = shizuku;
                 try {
-                    ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                    android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
                     it.label = ai.loadLabel(pm).toString();
                 } catch (Throwable t) {
                     it.label = pkg;
                 }
                 TaskScanner.TaskInfo ti = TaskScanner.find(tasks, pkg);
-                if (ti == null) {
-                    it.state = "无任务";
-                } else if (ti.excluded()) {
-                    it.state = "已隐藏卡片 · 有任务";
-                    it.flags = ti.flags;
-                } else {
-                    it.state = "任务存在但未隐藏";
-                    it.flags = ti.flags;
-                }
+                it.hasTask = ti != null;
+                it.excluded = ti != null && ti.excluded();
+                if (ti != null) it.flags = Integer.toHexString(ti.flags);
+                // 进程存活（需要 pidof，必须有 Shizuku）
+                it.processAlive = shizuku && TaskScanner.isProcessAlive(pkg);
                 tmp.add(it);
             }
             Collections.sort(tmp, Comparator.comparing(a -> a.label));
@@ -165,6 +168,25 @@ public class ManagedActivity extends Activity {
                 adapter.notifyDataSetChanged();
             });
         }).start();
+    }
+
+    /** 根据四象限返回状态描述。 */
+    private static String stateText(Item it) {
+        if (!it.shizukuAvail) {
+            // 无 Shizuku 只能看 task
+            if (it.hasTask && it.excluded) return "无 Shizuku · 有卡片已隐藏";
+            if (it.hasTask) return "无 Shizuku · 有卡片未隐藏";
+            return "无 Shizuku · 无卡片";
+        }
+        // 有 Shizuku：四象限
+        boolean alive = it.processAlive;
+        boolean has = it.hasTask;
+        if (alive && has) return it.excluded
+                ? "进程存活 · 有卡片（已隐藏）"
+                : "进程存活 · 有卡片（未隐藏）";
+        if (alive && !has) return "进程存活 · 无卡片";
+        if (!alive && has) return "进程死亡 · 有卡片（残留）";
+        return "进程死亡 · 无卡片";
     }
 
     private final class ManagedAdapter extends BaseAdapter {
@@ -199,7 +221,7 @@ public class ManagedActivity extends Activity {
             texts.addView(t2);
 
             TextView t3 = new TextView(ManagedActivity.this);
-            t3.setText(it.state);
+            t3.setText(stateText(it));
             t3.setTextSize(12);
             t3.setPadding(0, dp(2), 0, 0);
             t3.setAlpha(0.85f);
@@ -207,10 +229,37 @@ public class ManagedActivity extends Activity {
 
             row.addView(texts, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            // 按钮行：复活 | 后台保护
+            LinearLayout btnCol = new LinearLayout(ManagedActivity.this);
+            btnCol.setOrientation(LinearLayout.VERTICAL);
+
+            Button resurrect = new Button(ManagedActivity.this);
+            resurrect.setText("复活");
+            resurrect.setOnClickListener(v -> {
+                if (!ShizukuShell.isAvailable()) {
+                    toast("需要 Shizuku 才能复活应用");
+                    return;
+                }
+                new Thread(() -> {
+                    GuardEngine.ResurrectResult rr = GuardEngine.resurrect(
+                            ManagedActivity.this, it.pkg);
+                    new Handler(Looper.getMainLooper()).post(() -> {
+                        String detail = rr.detail;
+                        detail += rr.returnedToPrev ? "（已切回原页面）" : "（已回桌面）";
+                        toast((rr.success ? "✓ " : "✗ ") + detail);
+                        reload();
+                    });
+                }).start();
+            });
+            btnCol.addView(resurrect);
+
             Button protect = new Button(ManagedActivity.this);
             protect.setText("后台保护");
             protect.setOnClickListener(v -> BackgroundProtection.show(ManagedActivity.this, it.pkg));
-            row.addView(protect);
+            btnCol.addView(protect);
+
+            row.addView(btnCol);
             return row;
         }
     }

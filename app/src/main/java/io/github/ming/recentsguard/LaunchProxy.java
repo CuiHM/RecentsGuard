@@ -32,6 +32,21 @@ final class LaunchProxy {
 
     private LaunchProxy() {}
 
+    /**
+     * 调 shell 侧私有 API 给指定 task 加/去 EXCLUDE_FROM_RECENTS flag。
+     * 返回 TaskApi.OK / NOT_SUPPORTED / FAILED。
+     * 服务不可用时返回 FAILED。
+     */
+    static int setExcluded(Context ctx, int taskId, boolean exclude) {
+        ITaskService svc = ShellService.get(6000);
+        if (svc == null) return TaskApi.FAILED;
+        try {
+            return svc.setExcluded(taskId, exclude);
+        } catch (Throwable t) {
+            return TaskApi.FAILED;
+        }
+    }
+
     static Mode currentMode() {
         return ShizukuShell.isAvailable() ? Mode.SHIZUKU : Mode.DIRECT;
     }
@@ -67,103 +82,30 @@ final class LaunchProxy {
 
     /** 统一入口。 */
     static void launch(Context ctx, String pkg, Callback cb) {
-        Handler h = new Handler(Looper.getMainLooper());
+        android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
         new Thread(() -> {
-            Mode mode = currentMode();
-            String component = resolveLauncherActivity(ctx, pkg);
-            if (component == null) {
-                h.post(() -> cb.onDone(false, mode, "找不到可启动的入口 Activity"));
+            // 无 Shizuku 模式退化为旧式直接启动（resurrect 需要 shell 身份）
+            if (!ShizukuShell.isAvailable()) {
+                Mode mode = currentMode();
+                String component = resolveLauncherActivity(ctx, pkg);
+                if (component == null) {
+                    h.post(() -> cb.onDone(false, mode, "找不到可启动的入口 Activity"));
+                    return;
+                }
+                launchDirect(ctx, pkg, component.substring(component.indexOf('/') + 1), mode, cb, h);
                 return;
             }
-            String actName = component.substring(component.indexOf('/') + 1);
-            if (!isExported(ctx, pkg, actName)) {
-                h.post(() -> cb.onDone(false, mode,
-                        "入口未导出，系统拒绝任何第三方启动（含 shell）"));
-                return;
-            }
-            if (mode == Mode.SHIZUKU) {
-                launchViaShizuku(ctx, pkg, component, mode, cb, h);
-            } else {
-                launchDirect(ctx, pkg, actName, mode, cb, h);
-            }
+            // 有 Shizuku → 走统一守护函数（自动缓存前台 → 拉起 → 等 → 切回）
+            GuardEngine.ResurrectResult rr = GuardEngine.resurrect(ctx, pkg);
+            final String finalDetail = rr.detail + (rr.returnedToPrev
+                    ? "（已切回原页面）" : "（已回桌面兜底）");
+            final boolean finalSuccess = rr.success;
+            h.post(() -> cb.onDone(finalSuccess, Mode.SHIZUKU, finalDetail));
         }).start();
     }
 
-    private static void launchViaShizuku(Context ctx, String pkg, String component,
-                                         Mode mode, Callback cb, Handler h) {
-        List<TaskScanner.TaskInfo> tasks = TaskScanner.scanAll();
-        TaskScanner.TaskInfo existing = TaskScanner.find(tasks, pkg);
-
-        // 路径 A：任务已存在 → 优先用私有 API 就地改标记（不重建、不杀进程）
-        if (existing != null) {
-            int r = setExcluded(ctx, existing.taskId, true);
-            if (r == TaskApi.OK) {
-                String cmd = "am start -n " + component;
-                ShizukuShell.exec(cmd);
-                h.post(() -> cb.onDone(true, mode,
-                        "已就地隐藏（私有 API），任务与进程均未重建"));
-                return;
-            }
-            if (r == TaskApi.FAILED) {
-                // 方法存在但调用失败，别再盲目重建
-                h.post(() -> cb.onDone(false, mode,
-                        "私有 API 调用失败（任务 " + existing.taskId + "）"));
-                return;
-            }
-            // NOT_SUPPORTED → 继续走下面的重建路径
-        }
-
-        // 路径 B：任务不存在或私有 API 不支持 → 带 flag 冷启动
-        String cmd = "am start -W -f 0x" + Integer.toHexString(COMBINED) + " -n " + component;
-        ShizukuShell.Result r = ShizukuShell.exec(cmd, 20000);
-
-        TaskScanner.TaskInfo after = null;
-        List<TaskScanner.TaskInfo> lastScan = null;
-        for (int i = 0; i < 4; i++) {
-            sleep(i == 0 ? 700 : 900);
-            lastScan = TaskScanner.scanAll();
-            after = TaskScanner.find(lastScan, pkg);
-            if (after != null) break;
-        }
-        boolean ok = after != null && after.excluded();
-        String detail;
-        if (after == null) {
-            detail = "启动命令已发出，但等 3 秒仍读不到该应用的任务。"
-                    + "当前共扫描到 " + (lastScan == null ? 0 : lastScan.size()) + " 个任务"
-                    + "（" + samplePkgs(lastScan) + "）。"
-                    + (r.ok() ? "" : " am 返回：" + brief(r.out));
-        } else if (!ok) {
-            // 建了任务但 flag 没留下，再试一次私有 API
-            int r2 = setExcluded(ctx, after.taskId, true);
-            if (r2 == TaskApi.OK) {
-                ok = true;
-                detail = "已通过私有 API 补上隐藏标记（任务 " + after.taskId + "）";
-            } else {
-                detail = "任务已建立但 flag 丢失（入口 Activity 把 flag 洗掉了）。";
-            }
-        } else {
-            detail = "已守护，flag=" + Integer.toHexString(after.flags) + "，切走后卡片不再显示。";
-        }
-        final boolean okf = ok;
-        h.post(() -> cb.onDone(okf, mode, detail));
-    }
-
-    /**
-     * 调 shell 侧私有 API。返回 TaskApi.OK / NOT_SUPPORTED / FAILED。
-     * 服务不可用时返回 FAILED。
-     */
-    static int setExcluded(Context ctx, int taskId, boolean exclude) {
-        ITaskService svc = ShellService.get(6000);
-        if (svc == null) return TaskApi.FAILED;
-        try {
-            return svc.setExcluded(taskId, exclude);
-        } catch (Throwable t) {
-            return TaskApi.FAILED;
-        }
-    }
-
     private static void launchDirect(Context ctx, String pkg, String actName,
-                                     Mode mode, Callback cb, Handler h) {
+                                     Mode mode, Callback cb, android.os.Handler h) {
         try {
             Intent i = new Intent(Intent.ACTION_MAIN);
             i.addCategory(Intent.CATEGORY_LAUNCHER);
@@ -210,30 +152,5 @@ final class LaunchProxy {
             }
         } catch (Throwable ignored) {}
         return null;
-    }
-
-
-    private static String brief(String s) {
-        if (s == null) return "";
-        s = s.trim();
-        return s.length() > 120 ? s.substring(0, 120) + "..." : s;
-    }
-
-    /** 失败时把实际扫到的包名列几个出来，便于判断是解析问题还是真没任务。 */
-    private static String samplePkgs(List<TaskScanner.TaskInfo> list) {
-        if (list == null || list.isEmpty()) return "解析到的包名均为空";
-        StringBuilder sb = new StringBuilder();
-        int n = 0;
-        for (TaskScanner.TaskInfo t : list) {
-            if (t.pkg == null || t.pkg.isEmpty()) continue;
-            if (sb.length() > 0) sb.append(", ");
-            sb.append(t.pkg);
-            if (++n >= 4) break;
-        }
-        return sb.length() == 0 ? "解析到的包名均为空" : sb.toString();
-    }
-
-    private static void sleep(long ms) {
-        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
     }
 }
