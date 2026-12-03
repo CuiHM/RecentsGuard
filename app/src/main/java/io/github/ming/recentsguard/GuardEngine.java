@@ -144,7 +144,7 @@ final class GuardEngine {
                 rep.notes.add(pkg + ": 正在复活中，跳过");
                 continue;
             }
-            ResurrectResult rr = resurrect(ctx, pkg);
+            ResurrectResult rr = resurrect(ctx, pkg, false);
             if (rr.success) {
                 rep.repaired++;
                 rep.notes.add(pkg + ": " + rr.detail);
@@ -159,16 +159,19 @@ final class GuardEngine {
     static final class ResurrectResult {
         boolean success;
         String detail;
-        boolean returnedToPrev;  // 是否切回了原页面（false 表示 goHome 兜底）
+        boolean returnedToPrev;  // 是否切回了原页面（手动模式下永远为 false）
     }
 
     /**
-     * 统一守护函数：缓存当前前台 → 拉起目标 → 等待 → 切回原页面（失败则 goHome）。
-     * 用于手动守护、手动复活、增强守护自动拉起。
+     * 统一守护函数：拉起目标 → 等待 → 可选切回原页面。
+     *
+     * @param skipSwitchBack true=手动触发（startBtn / 「守护」按钮 / 「复活」按钮），
+     *                       只拉起不切回；false=自动触发（增强守护巡检进程死亡），
+     *                       拉起后切回原页面，失败则 goHome。
      *
      * 必须在后台线程调用（内部会 sleep 5s）。
      */
-    static ResurrectResult resurrect(Context ctx, String pkg) {
+    static ResurrectResult resurrect(Context ctx, String pkg, boolean skipSwitchBack) {
         ResurrectResult res = new ResurrectResult();
         if (!resurrecting.add(pkg)) {
             res.success = false;
@@ -176,18 +179,22 @@ final class GuardEngine {
             return res;
         }
         try {
-            return doResurrect(ctx, pkg);
+            return doResurrect(ctx, pkg, skipSwitchBack);
         } finally {
             resurrecting.remove(pkg);
         }
     }
 
-    private static ResurrectResult doResurrect(Context ctx, String pkg) {
+    /** 便捷入口：手动模式（skipSwitchBack = true）。 */
+    static ResurrectResult resurrect(Context ctx, String pkg) {
+        return resurrect(ctx, pkg, true);
+    }
+
+    private static ResurrectResult doResurrect(Context ctx, String pkg, boolean skipSwitchBack) {
         ResurrectResult res = new ResurrectResult();
 
-        // ① 缓存当前前台（mResumedActivity 行，从 dumpsys activity activities 解析）
-        String prevComponent = captureForegroundComponent();
-        // 如果解析失败，至少记录一下，后面切回就是 goHome 兜底
+        // ① 手动模式不需要缓存前台；自动模式才要
+        String prevComponent = skipSwitchBack ? null : captureForegroundComponent();
         boolean prevCaptured = prevComponent != null && !prevComponent.isEmpty();
 
         // ② 拉起目标（复用 LaunchProxy 内部逻辑）
@@ -259,31 +266,53 @@ final class GuardEngine {
         res.success = targetUp;
         res.detail = targetUp ? "已拉起并建立隐藏卡片" : "拉起后未建立隐藏卡片";
 
-        // ④ 切回原页面（am start -n 原组件，会重建）
+        // 手动模式：拉起完就停，不切回不 goHome，让用户停在目标应用
+        if (skipSwitchBack) {
+            res.returnedToPrev = false;
+            return res;
+        }
+
+        // 自动模式（增强守护）：拉起后切回原页面；抓不到原页面就停在目标应用（不 goHome）
         if (prevCaptured) {
             boolean switched = trySwitchBack(prevComponent);
             res.returnedToPrev = switched;
             if (!switched) {
-                // 切回失败 → goHome 兜底
+                // 切回失败 → goHome 兜底（总比留在刚拉起的目标应用好）
                 goHome();
             }
         } else {
             res.returnedToPrev = false;
-            goHome();
-            res.detail += "（原页面未捕获，已回桌面）";
+            // 原页面没抓到，不回桌面——停在刚拉起的目标应用
+            res.detail += "（原页面未捕获，停留在目标应用）";
         }
         return res;
     }
 
-    /** 从 dumpsys activity activities 里读 mResumedActivity 行，返回 "pkg/Activity" 形式。 */
+    /** 读当前前台 Activity 组件名，返回 "pkg/Activity" 形式，失败返回 null。 */
     private static String captureForegroundComponent() {
+        // 方案 1：dumpsys activity activities → mResumedActivity 行
         ShizukuShell.Result r = ShizukuShell.exec("dumpsys activity activities");
-        if (r.out == null) return null;
-        // 找 mResumedActivity: ActivityRecord{abc com.xxx/.Main t12345}
-        Pattern p = Pattern.compile("mResumedActivity:\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
-        Matcher m = p.matcher(r.out);
-        if (m.find()) return m.group(1);
+        if (r.out != null) {
+            String hit = matchComponent(
+                    r.out,
+                    "mResumedActivity:\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
+            if (hit != null) return hit;
+        }
+        // 方案 2（兜底）：dumpsys activity top → ACTIVITY 行
+        r = ShizukuShell.exec("dumpsys activity top");
+        if (r.out != null) {
+            String hit = matchComponent(
+                    r.out,
+                    "^ACTIVITY\\s+([a-zA-Z][\\w.]*/[\\w.$]+)\\b");
+            if (hit != null) return hit;
+        }
         return null;
+    }
+
+    /** 在文本里找第一个匹配正则的 pkg/Activity。 */
+    private static String matchComponent(String text, String regex) {
+        Matcher m = Pattern.compile(regex, Pattern.MULTILINE).matcher(text);
+        return m.find() ? m.group(1) : null;
     }
 
     private static boolean trySwitchBack(String component) {

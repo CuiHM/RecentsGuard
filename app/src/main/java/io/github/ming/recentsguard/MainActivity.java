@@ -249,18 +249,30 @@ public class MainActivity extends Activity {
             } else {
                 startService(svc);
             }
-            toast("守护名单已更新，当前 " + n + " 个目标");
-            refreshStatus();
+
+            // 主动拉起所有勾选项（手动触发，不管增强守护开关）
+            final int finalN = n;
+            if (!checked.isEmpty()) {
+                new Thread(() -> {
+                    String[] pkgs = checked.toArray(new String[0]);
+                    for (String pkg : pkgs) {
+                        GuardEngine.ResurrectResult rr = GuardEngine.resurrect(this, pkg);
+                    }
+                    runOnUiThread(() -> {
+                        toast("守护名单已更新，已拉起 " + finalN + " 个应用");
+                        refreshStatus();
+                    });
+                }).start();
+            } else {
+                toast("守护名单已清空");
+                refreshStatus();
+            }
         });
         root.addView(startBtn);
 
         Button updateBtn = new Button(this);
         updateBtn.setText("检查更新");
-        updateBtn.setOnClickListener(v -> UpdateManager.checkAndInstall(this,
-                new UpdateManager.Listener() {
-                    @Override public void onStatus(String s) { toast(s); }
-                    @Override public void onDone(String s) { toast(s); }
-                }));
+        updateBtn.setOnClickListener(v -> UpdateManager.checkAndInstall(this));
         root.addView(updateBtn);
 
         return root;
