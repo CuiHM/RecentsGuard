@@ -100,10 +100,20 @@ final class GuardEngine {
                 rep.healthy++;
                 continue;
             }
-            // flag 丢了：任务还在，进程通常也活着。
-            // 非破坏性修复：不带 CLEAR_TASK 地重新投递一个带 flag 的启动意图。
-            // 若任务被复用，base intent 不会更新；但若系统因此重建任务，
-            // 新任务就会带上 flag，且不会主动杀进程（不用 stack remove）。
+            // flag 丢了（通常是桌面启动触发 RESET_TASK_IF_NEEDED）。
+            // 优先用私有 API 就地补，不重建、不杀进程 —— 这正是 RecentsHider 的做法。
+            int r = LaunchProxy.setExcluded(ctx, t.taskId, true);
+            if (r == TaskApi.OK) {
+                rep.repaired++;
+                rep.notes.add(pkg + ": 已就地补回隐藏标记");
+                continue;
+            }
+            if (r == TaskApi.FAILED) {
+                rep.skipped++;
+                rep.notes.add(pkg + ": 私有 API 调用失败");
+                continue;
+            }
+            // NOT_SUPPORTED：退回带 flag 冷启动
             String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
             if (comp == null) {
                 rep.skipped++;
@@ -120,10 +130,9 @@ final class GuardEngine {
                 rep.notes.add(pkg + ": 已重新带上隐藏标记");
             } else {
                 rep.skipped++;
-                rep.notes.add(pkg + ": 任务被复用，标记无法就地更新（需从 App 重新接管）");
+                rep.notes.add(pkg + ": 私有 API 不可用且任务被复用，需手动接管");
             }
         }
-        Log.d(TAG, "巡检完成 checked=" + rep.checked + " repaired=" + rep.repaired);
         return rep;
     }
 }

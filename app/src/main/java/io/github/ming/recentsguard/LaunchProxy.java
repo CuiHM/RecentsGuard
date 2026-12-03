@@ -91,38 +91,32 @@ final class LaunchProxy {
 
     private static void launchViaShizuku(Context ctx, String pkg, String component,
                                          Mode mode, Callback cb, Handler h) {
-        // 先看现有任务：已带 flag 且进程存活，就只置前，不重建
         List<TaskScanner.TaskInfo> tasks = TaskScanner.scan();
         TaskScanner.TaskInfo existing = TaskScanner.find(tasks, pkg);
-        boolean alive = TaskScanner.isProcessAlive(pkg);
 
-        if (existing != null && existing.excluded() && alive) {
-            String cmd = "am start -n " + component;
-            ShizukuShell.Result r = ShizukuShell.exec(cmd);
-            h.post(() -> cb.onDone(r.ok(), mode,
-                    "任务已带 flag，直接置前（未重建）"));
-            return;
-        }
-
-        // 任务不存在或没 flag：按需重建
-        if (existing != null && !existing.excluded() && alive) {
-            final int tid = existing.taskId;
-            // 有前台服务才敢删任务重建，否则会杀进程
-            boolean hasFgs = hasForegroundService(pkg);
-            if (!hasFgs) {
-                h.post(() -> cb.onDone(false, mode,
-                        "该应用正在后台运行且无前台服务。要让卡片消失，必须先让它停止："
-                                + "请到最近任务把它划掉，再回来点「接管」。"));
+        // 路径 A：任务已存在 → 优先用私有 API 就地改标记（不重建、不杀进程）
+        if (existing != null) {
+            int r = setExcluded(ctx, existing.taskId, true);
+            if (r == TaskApi.OK) {
+                String cmd = "am start -n " + component;
+                ShizukuShell.exec(cmd);
+                h.post(() -> cb.onDone(true, mode,
+                        "已就地隐藏（私有 API），任务与进程均未重建"));
                 return;
             }
-            ShizukuShell.exec("cmd activity stack remove " + tid);
-            sleep(800);
+            if (r == TaskApi.FAILED) {
+                // 方法存在但调用失败，别再盲目重建
+                h.post(() -> cb.onDone(false, mode,
+                        "私有 API 调用失败（任务 " + existing.taskId + "）"));
+                return;
+            }
+            // NOT_SUPPORTED → 继续走下面的重建路径
         }
 
+        // 路径 B：任务不存在或私有 API 不支持 → 带 flag 冷启动
         String cmd = "am start -W -f 0x" + Integer.toHexString(COMBINED) + " -n " + component;
         ShizukuShell.Result r = ShizukuShell.exec(cmd, 20000);
 
-        // 读回校验：任务创建有延迟，重试几次再下结论
         TaskScanner.TaskInfo after = null;
         List<TaskScanner.TaskInfo> lastScan = null;
         for (int i = 0; i < 4; i++) {
@@ -139,11 +133,33 @@ final class LaunchProxy {
                     + "（" + samplePkgs(lastScan) + "）。"
                     + (r.ok() ? "" : " am 返回：" + brief(r.out));
         } else if (!ok) {
-            detail = "任务已建立但 flag 丢失（入口 Activity 把 flag 洗掉了）。";
+            // 建了任务但 flag 没留下，再试一次私有 API
+            int r2 = setExcluded(ctx, after.taskId, true);
+            if (r2 == TaskApi.OK) {
+                ok = true;
+                detail = "已通过私有 API 补上隐藏标记（任务 " + after.taskId + "）";
+            } else {
+                detail = "任务已建立但 flag 丢失（入口 Activity 把 flag 洗掉了）。";
+            }
         } else {
             detail = "已接管，flag=" + Integer.toHexString(after.flags) + "，切走后卡片不再显示。";
         }
-        h.post(() -> cb.onDone(ok, mode, detail));
+        final boolean okf = ok;
+        h.post(() -> cb.onDone(okf, mode, detail));
+    }
+
+    /**
+     * 调 shell 侧私有 API。返回 TaskApi.OK / NOT_SUPPORTED / FAILED。
+     * 服务不可用时返回 FAILED。
+     */
+    static int setExcluded(Context ctx, int taskId, boolean exclude) {
+        ITaskService svc = ShellService.get(6000);
+        if (svc == null) return TaskApi.FAILED;
+        try {
+            return svc.setExcluded(taskId, exclude);
+        } catch (Throwable t) {
+            return TaskApi.FAILED;
+        }
     }
 
     private static void launchDirect(Context ctx, String pkg, String actName,
@@ -196,13 +212,6 @@ final class LaunchProxy {
         return null;
     }
 
-    /** 判断进程是否有前台服务——决定能否安全重建任务。 */
-    static boolean hasForegroundService(String pkg) {
-        ShizukuShell.Result r = ShizukuShell.exec(
-                "dumpsys activity services " + pkg);
-        String o = r.out == null ? "" : r.out;
-        return o.contains("isForeground=true");
-    }
 
     private static String brief(String s) {
         if (s == null) return "";

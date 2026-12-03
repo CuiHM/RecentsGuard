@@ -43,10 +43,23 @@
         </activity>
 
         <activity
+            android:name=".ProcessActivity"
+            android:exported="false"
+            android:label="后台进程"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+
+        <activity
             android:name=".ManagedActivity"
             android:exported="false"
             android:label="已接管"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+
+        <!-- Shizuku UserService：由 Shizuku 以 shell 身份启动，
+             用于反射调用私有 API 与执行 dumpsys。必须 exported。 -->
+        <service
+            android:name=".TaskService"
+            android:exported="true"
+            android:process=":tasksvc" />
 
         <service
             android:name=".GuardService"

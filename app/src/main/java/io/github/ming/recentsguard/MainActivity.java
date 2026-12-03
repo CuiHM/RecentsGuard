@@ -120,6 +120,12 @@ public class MainActivity extends Activity {
 
         root.addView(btnRow);
 
+        Button procBtn = new Button(this);
+        procBtn.setText("后台进程");
+        procBtn.setOnClickListener(v ->
+                startActivity(new Intent(this, ProcessActivity.class)));
+        root.addView(procBtn);
+
         Button diagBtn = new Button(this);
         diagBtn.setText("诊断扫描");
         diagBtn.setOnClickListener(v -> showDiagnostics());
