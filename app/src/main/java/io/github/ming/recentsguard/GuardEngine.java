@@ -91,48 +91,53 @@ final class GuardEngine {
         for (String pkg : targets) {
             rep.checked++;
             TaskScanner.TaskInfo t = TaskScanner.find(tasks, pkg);
-            if (t == null) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": 无任务，不动（重建会冷启）");
-                continue;
-            }
-            if (t.excluded()) {
+            if (t != null && t.excluded()) {
+                // 任务存在且 flag 正常 → 不动
                 rep.healthy++;
                 continue;
             }
-            // flag 丢了（通常是桌面启动触发 RESET_TASK_IF_NEEDED）。
-            // 优先用私有 API 就地补，不重建、不杀进程 —— 这正是 RecentsHider 的做法。
-            int r = LaunchProxy.setExcluded(ctx, t.taskId, true);
-            if (r == TaskApi.OK) {
+
+            // 进入修复流程：task 不存在 或 flag 丢失
+            // 优先尝试私有 API 就地补 flag（仅当 task 存在时才有意义）
+            boolean repaired = false;
+            String detail;
+            if (t != null) {
+                int r = LaunchProxy.setExcluded(ctx, t.taskId, true);
+                if (r == TaskApi.OK) {
+                    repaired = true;
+                    detail = "已就地补回隐藏标记";
+                } else {
+                    // FAILED / NOT_SUPPORTED → 统一走 am start 兜底
+                    repaired = tryLaunchWithFlag(pkg);
+                    detail = "私有 API " + (r == TaskApi.FAILED ? "调用失败" : "不支持")
+                            + "，已静默拉起带隐藏标记";
+                }
+            } else {
+                // task 不存在（进程已死）→ 静默拉起
+                repaired = tryLaunchWithFlag(pkg);
+                detail = "无任务，已静默拉起带隐藏标记";
+            }
+
+            if (repaired) {
                 rep.repaired++;
-                rep.notes.add(pkg + ": 已就地补回隐藏标记");
-                continue;
-            }
-            if (r == TaskApi.FAILED) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": 私有 API 调用失败");
-                continue;
-            }
-            // NOT_SUPPORTED：退回带 flag 冷启动
-            String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
-            if (comp == null) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": 找不到入口，跳过");
-                continue;
-            }
-            ShizukuShell.exec(
-                    "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
-                    15000);
-            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-            TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scan(), pkg);
-            if (now != null && now.excluded()) {
-                rep.repaired++;
-                rep.notes.add(pkg + ": 已重新带上隐藏标记");
+                rep.notes.add(pkg + ": " + detail);
             } else {
                 rep.skipped++;
-                rep.notes.add(pkg + ": 私有 API 不可用且任务被复用，需手动接管");
+                rep.notes.add(pkg + ": " + detail + "（无入口或拉起失败）");
             }
         }
         return rep;
+    }
+
+    /** 代发 am start -f EXCLUDE_FROM_RECENTS，静默拉起目标应用。 */
+    private static boolean tryLaunchWithFlag(String pkg) {
+        String comp = LaunchProxy.resolveLauncherActivity(null, pkg);
+        if (comp == null) return false;
+        ShizukuShell.exec(
+                "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
+                15000);
+        try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+        TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scan(), pkg);
+        return now != null && now.excluded();
     }
 }

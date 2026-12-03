@@ -14,7 +14,7 @@ import android.os.Looper;
  */
 public class GuardService extends Service {
 
-    private static final long INTERVAL_MS = 90_000L;
+    private static final long INTERVAL_MS = 10_000L;
     private static final int NOTI_ID = 1001;
 
     private Handler handler;
