@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 从「已接管」页返回时同步开关真实状态
+        // 从「已守护」页返回时同步开关真实状态
         if (hideSelfSwitch != null) {
             boolean saved = GuardEngine.hideSelf(this);
             if (hideSelfSwitch.isChecked() != saved) {
@@ -113,7 +113,7 @@ public class MainActivity extends Activity {
         btnRow.addView(refreshBtn, weight());
 
         Button managedBtn = new Button(this);
-        managedBtn.setText("已接管");
+        managedBtn.setText("已守护");
         managedBtn.setOnClickListener(v ->
                 startActivity(new Intent(this, ManagedActivity.class)));
         btnRow.addView(managedBtn, weight());
@@ -170,26 +170,29 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         Button startBtn = new Button(this);
-        startBtn.setText("加入守护名单并开启巡检");
+        startBtn.setText("应用变更并开启巡检");
         startBtn.setOnClickListener(v -> {
             int n = 0;
+            Set<String> checked = new java.util.HashSet<>();
             for (AppEntry e : all) {
-                if (e.selected) n++;
+                if (e.selected) {
+                    checked.add(e.pkg);
+                    n++;
+                }
             }
-            if (n == 0) {
-                toast("先勾选要接管的应用");
-                return;
-            }
-            for (AppEntry e : all) {
-                if (e.selected) GuardEngine.addTarget(this, e.pkg);
-            }
+            // 用当前勾选状态覆盖守护名单
+            GuardEngine.setTargets(this, checked);
+            // 执行后清除所有勾选状态，避免下次误增
+            for (AppEntry e : all) e.selected = false;
+            adapter.notifyDataSetChanged();
+
             Intent svc = new Intent(this, GuardService.class);
             if (android.os.Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(svc);
             } else {
                 startService(svc);
             }
-            toast("已保存 " + n + " 个目标，守护已启动");
+            toast("守护名单已更新，当前 " + n + " 个目标");
             refreshStatus();
         });
         root.addView(startBtn);
@@ -258,13 +261,13 @@ public class MainActivity extends Activity {
             }
             Set<String> t = GuardEngine.targets(this);
             if (!t.isEmpty()) {
-                sb.append("\n已接管 ").append(t.size()).append(" 个应用");
+                sb.append("\n已守护 ").append(t.size()).append(" 个应用");
             }
             statusTv.setText(sb.toString());
         });
     }
 
-    /** 无 Shizuku 时点「接管」给出的引导。 */
+    /** 无 Shizuku 时点「守护」给出的引导。 */
     private void explainNoShizuku() {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("需要 Shizuku")
@@ -367,7 +370,7 @@ public class MainActivity extends Activity {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             Button go = new Button(MainActivity.this);
-            go.setText("接管");
+            go.setText("守护");
             go.setOnClickListener(v -> {
                 if (!ShizukuShell.isAvailable()) {
                     explainNoShizuku();

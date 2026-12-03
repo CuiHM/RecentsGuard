@@ -9,7 +9,7 @@ import android.os.IBinder;
 import android.os.HandlerThread;
 
 /**
- * 前台服务，定期巡检已接管任务的 flag。
+ * 前台服务，定期巡检已守护任务的 flag。
  * 只读 dumpsys + 必要时重建任务，不碰系统数据。
  */
 public class GuardService extends Service {
@@ -63,7 +63,7 @@ public class GuardService extends Service {
             b = new android.app.Notification.Builder(this);
         }
         b.setContentTitle("卡片隐形守护中")
-                .setContentText("正在维持已接管应用的卡片状态")
+                .setContentText("正在维持已守护应用的卡片状态")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setOngoing(true);
 

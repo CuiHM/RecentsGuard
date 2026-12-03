@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 已接管列表：展示守护名单里的应用，勾选后点「取消接管」即可移出。
+ * 已守护列表：展示守护名单里的应用，勾选后点「取消守护」即可移出。
  * 同时显示每个应用当前的真实任务状态（需要 Shizuku）。
  */
 public class ManagedActivity extends Activity {
@@ -63,14 +63,14 @@ public class ManagedActivity extends Activity {
         root.setFitsSystemWindows(true);
 
         TextView title = new TextView(this);
-        title.setText("已接管");
+        title.setText("已守护");
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setPadding(0, 0, 0, dp(8));
         root.addView(title);
 
         emptyTv = new TextView(this);
-        emptyTv.setText("还没有接管任何应用。\n回到首页勾选应用，点「接管」或「加入守护名单」。");
+        emptyTv.setText("还没有守护任何应用。\n回到首页勾选应用，点「守护」或「加入守护名单」。");
         emptyTv.setTextSize(14);
         emptyTv.setPadding(0, dp(24), 0, dp(24));
         emptyTv.setVisibility(View.GONE);
@@ -93,7 +93,7 @@ public class ManagedActivity extends Activity {
 
 
         Button remove = new Button(this);
-        remove.setText("取消接管勾选项");
+        remove.setText("取消守护勾选项");
         remove.setOnClickListener(v -> confirmRemove());
         row.addView(remove, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -112,7 +112,7 @@ public class ManagedActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this)
-                .setTitle("取消接管")
+                .setTitle("取消守护")
                 .setMessage("将从守护名单移除 " + toRemove.size() + " 个应用。\n\n"
                         + "这只停止后续巡检，不会删除任何任务，也不会杀进程。\n"
                         + "已经带有隐藏属性的任务会保持现状，直到它自己结束。")

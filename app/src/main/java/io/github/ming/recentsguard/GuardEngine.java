@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 维护已接管应用的任务 flag。
+ * 维护已守护应用的任务 flag。
  *
  * 策略（保守）：
  * - 只处理用户显式配置为「保持」的应用
@@ -100,67 +100,38 @@ final class GuardEngine {
             }
 
             if (alive && t != null && !t.excluded()) {
-                // 进程活着但 task 存在且 flag 丢了 → 补 flag
+                // 进程活着但 flag 丢了 → 就地补
                 int r = LaunchProxy.setExcluded(ctx, t.taskId, true);
                 if (r == TaskApi.OK) {
                     rep.repaired++;
-                    rep.notes.add(pkg + ": 已就地补回隐藏标记");
+                    rep.notes.add(pkg + ": 已补回隐藏标记");
                 } else {
                     rep.skipped++;
-                    rep.notes.add(pkg + ": 私有 API 调用失败，跳过（进程活着）");
+                    rep.notes.add(pkg + ": 私有 API 失败，跳过");
                 }
                 continue;
             }
 
-            // 进程死了，需要拉起
-            // 先尝试无声拉起（Service / Receiver），不行再 am start
-            int code = silentOrStart(ctx, pkg, rep);
-            if (code == 1) {
+            // 进程死了 → am start 拉起（唯一路径，会短暂弹 Activity）
+            String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
+            if (comp == null) {
+                rep.skipped++;
+                rep.notes.add(pkg + ": 无入口，跳过");
+                continue;
+            }
+            ShizukuShell.exec(
+                    "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
+                    15000);
+            try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+            TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scanAll(), pkg);
+            if (now != null && now.excluded()) {
                 rep.repaired++;
-                rep.notes.add(pkg + ": 已拉起进程");
-            } else if (code == 2) {
-                rep.repaired++;
-                rep.notes.add(pkg + ": 已拉起进程并建立隐藏卡片");
+                rep.notes.add(pkg + ": 已拉起并建立隐藏卡片");
             } else {
                 rep.skipped++;
-                rep.notes.add(pkg + ": 无法拉起（无合适入口）");
+                rep.notes.add(pkg + ": 拉起后未建立隐藏卡片");
             }
         }
         return rep;
-    }
-
-    /**
-     * 静默拉起进程。优先走 exported Service/Receiver（无声，不弹界面），
-     * 找不到才 fallback 到 am start（会弹 Activity，带 EXCLUDE flag）。
-     *
-     * @return 1=静默拉起成功，2=am start 拉起成功，0=都失败
-     */
-    private static int silentOrStart(Context ctx, String pkg, Report rep) {
-        // 第一步：尝试无声入口
-        String entry = TaskScanner.findSilentEntry(pkg);
-        if (entry != null) {
-            String[] parts = entry.split(":", 3);
-            if ("service".equals(parts[0])) {
-                ShizukuShell.exec("am startservice -n " + parts[1], 10000);
-            } else if ("receiver".equals(parts[0])) {
-                ShizukuShell.exec("am broadcast -a " + parts[1] + " -n " + parts[2], 10000);
-            }
-            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
-            if (TaskScanner.isProcessAlive(pkg)) {
-                return 1; // 无声成功！
-            }
-        }
-
-        // 第二步：fallback am start
-        String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
-        if (comp == null) return 0;
-        ShizukuShell.exec(
-                "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
-                15000);
-        try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
-        if (TaskScanner.isProcessAlive(pkg)) {
-            return 2;
-        }
-        return 0;
     }
 }

@@ -142,7 +142,7 @@ final class LaunchProxy {
                 detail = "任务已建立但 flag 丢失（入口 Activity 把 flag 洗掉了）。";
             }
         } else {
-            detail = "已接管，flag=" + Integer.toHexString(after.flags) + "，切走后卡片不再显示。";
+            detail = "已守护，flag=" + Integer.toHexString(after.flags) + "，切走后卡片不再显示。";
         }
         final boolean okf = ok;
         h.post(() -> cb.onDone(okf, mode, detail));
@@ -179,7 +179,7 @@ final class LaunchProxy {
                             "已发送启动请求。无 Shizuku 时无法校验结果，"
                                     + "请切到别的应用后看最近任务里卡片是否消失。");
                 } else if (ok) {
-                    cb.onDone(true, mode, "已接管（无 Shizuku 兜底模式）。");
+                    cb.onDone(true, mode, "已守护（无 Shizuku 兜底模式）。");
                 } else {
                     cb.onDone(false, mode,
                             "任务已建立但 flag 未生效，通常是入口跳转导致。请尝试从其他入口启动。");
