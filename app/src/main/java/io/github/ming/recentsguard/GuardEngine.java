@@ -91,53 +91,76 @@ final class GuardEngine {
         for (String pkg : targets) {
             rep.checked++;
             TaskScanner.TaskInfo t = TaskScanner.find(tasks, pkg);
-            if (t != null && t.excluded()) {
-                // 任务存在且 flag 正常 → 不动
+            boolean alive = TaskScanner.isProcessAlive(pkg);
+
+            if (alive && (t == null || t.excluded())) {
+                // 进程活着：task 不存在（本来就没卡片）或 flag 正常 → healthy
                 rep.healthy++;
                 continue;
             }
 
-            // 进入修复流程：task 不存在 或 flag 丢失
-            // 优先尝试私有 API 就地补 flag（仅当 task 存在时才有意义）
-            boolean repaired = false;
-            String detail;
-            if (t != null) {
+            if (alive && t != null && !t.excluded()) {
+                // 进程活着但 task 存在且 flag 丢了 → 补 flag
                 int r = LaunchProxy.setExcluded(ctx, t.taskId, true);
                 if (r == TaskApi.OK) {
-                    repaired = true;
-                    detail = "已就地补回隐藏标记";
+                    rep.repaired++;
+                    rep.notes.add(pkg + ": 已就地补回隐藏标记");
                 } else {
-                    // FAILED / NOT_SUPPORTED → 统一走 am start 兜底
-                    repaired = tryLaunchWithFlag(ctx, pkg);
-                    detail = "私有 API " + (r == TaskApi.FAILED ? "调用失败" : "不支持")
-                            + "，已静默拉起带隐藏标记";
+                    rep.skipped++;
+                    rep.notes.add(pkg + ": 私有 API 调用失败，跳过（进程活着）");
                 }
-            } else {
-                // task 不存在（进程已死）→ 静默拉起
-                repaired = tryLaunchWithFlag(ctx, pkg);
-                detail = "无任务，已静默拉起带隐藏标记";
+                continue;
             }
 
-            if (repaired) {
+            // 进程死了，需要拉起
+            // 先尝试无声拉起（Service / Receiver），不行再 am start
+            int code = silentOrStart(ctx, pkg, rep);
+            if (code == 1) {
                 rep.repaired++;
-                rep.notes.add(pkg + ": " + detail);
+                rep.notes.add(pkg + ": 已拉起进程");
+            } else if (code == 2) {
+                rep.repaired++;
+                rep.notes.add(pkg + ": 已拉起进程并建立隐藏卡片");
             } else {
                 rep.skipped++;
-                rep.notes.add(pkg + ": " + detail + "（无入口或拉起失败）");
+                rep.notes.add(pkg + ": 无法拉起（无合适入口）");
             }
         }
         return rep;
     }
 
-    /** 代发 am start -f EXCLUDE_FROM_RECENTS，静默拉起目标应用。 */
-    private static boolean tryLaunchWithFlag(android.content.Context ctx, String pkg) {
+    /**
+     * 静默拉起进程。优先走 exported Service/Receiver（无声，不弹界面），
+     * 找不到才 fallback 到 am start（会弹 Activity，带 EXCLUDE flag）。
+     *
+     * @return 1=静默拉起成功，2=am start 拉起成功，0=都失败
+     */
+    private static int silentOrStart(Context ctx, String pkg, Report rep) {
+        // 第一步：尝试无声入口
+        String entry = TaskScanner.findSilentEntry(pkg);
+        if (entry != null) {
+            String[] parts = entry.split(":", 3);
+            if ("service".equals(parts[0])) {
+                ShizukuShell.exec("am startservice -n " + parts[1], 10000);
+            } else if ("receiver".equals(parts[0])) {
+                ShizukuShell.exec("am broadcast -a " + parts[1] + " -n " + parts[2], 10000);
+            }
+            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
+            if (TaskScanner.isProcessAlive(pkg)) {
+                return 1; // 无声成功！
+            }
+        }
+
+        // 第二步：fallback am start
         String comp = LaunchProxy.resolveLauncherActivity(ctx, pkg);
-        if (comp == null) return false;
+        if (comp == null) return 0;
         ShizukuShell.exec(
                 "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
                 15000);
-        try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-        TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scanAll(), pkg);
-        return now != null && now.excluded();
+        try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+        if (TaskScanner.isProcessAlive(pkg)) {
+            return 2;
+        }
+        return 0;
     }
 }

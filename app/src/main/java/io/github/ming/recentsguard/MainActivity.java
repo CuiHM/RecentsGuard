@@ -126,11 +126,6 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, ProcessActivity.class)));
         root.addView(procBtn);
 
-        Button diagBtn = new Button(this);
-        diagBtn.setText("诊断扫描");
-        diagBtn.setOnClickListener(v -> showDiagnostics());
-        root.addView(diagBtn);
-
         // ---- 本应用自我隐藏开关（默认关闭） ----
         LinearLayout selfRow = new LinearLayout(this);
         selfRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -206,50 +201,6 @@ public class MainActivity extends Activity {
         return new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     }
-
-    /** 诊断：把扫描结果和原始输出摘要显示出来，用于定位“读不到任务”。 */
-    private void showDiagnostics() {
-        if (!ShizukuShell.isAvailable()) {
-            toast("Shizuku 不可用，诊断需要 Shizuku");
-            return;
-        }
-        toast("正在诊断…");
-        new Thread(() -> {
-            ShizukuShell.Result raw = ShizukuShell.exec("dumpsys activity recents");
-            List<TaskScanner.TaskInfo> parsed = TaskScanner.scanAll();
-            int lineCount = raw.out == null ? 0 : raw.out.split("\n").length;
-            int recentLines = 0;
-            if (raw.out != null) {
-                for (String l : raw.out.split("\n")) {
-                    if (l.trim().startsWith("* Recent #")) recentLines++;
-                }
-            }
-            StringBuilder sb = new StringBuilder();
-            sb.append("exec code=").append(raw.code).append("\n");
-            sb.append("原始输出 ").append(raw.out == null ? 0 : raw.out.length())
-                    .append(" 字符 / ").append(lineCount).append(" 行\n");
-            sb.append("其中 * Recent # 行数 = ").append(recentLines).append("\n");
-            sb.append("解析出任务数 = ").append(parsed.size()).append("\n\n");
-            int shown = 0;
-            for (TaskScanner.TaskInfo t : parsed) {
-                sb.append("id=").append(t.taskId)
-                        .append(" pkg=").append(t.pkg == null || t.pkg.isEmpty() ? "(空)" : t.pkg)
-                        .append(" flg=0x").append(Integer.toHexString(t.flags)).append("\n");
-                if (++shown >= 12) { sb.append("…\n"); break; }
-            }
-            if (parsed.isEmpty() && raw.out != null) {
-                sb.append("--- 原始输出前 800 字符 ---\n");
-                sb.append(raw.out.length() > 800 ? raw.out.substring(0, 800) : raw.out);
-            }
-            String msg = sb.toString();
-            runOnUiThread(() -> new android.app.AlertDialog.Builder(this)
-                    .setTitle("诊断结果")
-                    .setMessage(msg)
-                    .setPositiveButton("关闭", null)
-                    .show());
-        }).start();
-    }
-
     /** 本应用自我隐藏开关。 */
     private void onToggleHideSelf(boolean checked) {
         String err = SelfHider.apply(this, checked);
