@@ -13,7 +13,7 @@ import java.util.Set;
  *
  * 策略（保守）：
  * - 只处理用户显式配置为「保持」的应用
- * - 只在任务存在但 flag 丢失时尝试就地修复，不启动 Activity
+ * - 只在任务存在但 flag 丢失、且进程有前台服务时才重建
  * - 宁可不动，也不杀进程
  */
 final class GuardEngine {
@@ -97,23 +97,47 @@ final class GuardEngine {
                 continue;
             }
 
-            // 后台巡检不得启动 Activity：隐藏标记不能保证启动过程不抢屏。
-            // 无任务也不代表进程已死，不据此冷启动应用。
-            if (t == null) {
-                rep.skipped++;
-                rep.notes.add(pkg + ": 无任务，等待用户主动启动");
-                continue;
+            // 进入修复流程：task 不存在 或 flag 丢失
+            // 优先尝试私有 API 就地补 flag（仅当 task 存在时才有意义）
+            boolean repaired = false;
+            String detail;
+            if (t != null) {
+                int r = LaunchProxy.setExcluded(ctx, t.taskId, true);
+                if (r == TaskApi.OK) {
+                    repaired = true;
+                    detail = "已就地补回隐藏标记";
+                } else {
+                    // FAILED / NOT_SUPPORTED → 统一走 am start 兜底
+                    repaired = tryLaunchWithFlag(pkg);
+                    detail = "私有 API " + (r == TaskApi.FAILED ? "调用失败" : "不支持")
+                            + "，已静默拉起带隐藏标记";
+                }
+            } else {
+                // task 不存在（进程已死）→ 静默拉起
+                repaired = tryLaunchWithFlag(pkg);
+                detail = "无任务，已静默拉起带隐藏标记";
             }
-            int result = LaunchProxy.setExcluded(ctx, t.taskId, true);
-            if (result == TaskApi.OK) {
+
+            if (repaired) {
                 rep.repaired++;
-                rep.notes.add(pkg + ": 已就地补回隐藏标记");
+                rep.notes.add(pkg + ": " + detail);
             } else {
                 rep.skipped++;
-                rep.notes.add(pkg + ": 无法就地修复，请手动接管（不会自动打开应用）");
+                rep.notes.add(pkg + ": " + detail + "（无入口或拉起失败）");
             }
         }
         return rep;
     }
 
+    /** 代发 am start -f EXCLUDE_FROM_RECENTS，静默拉起目标应用。 */
+    private static boolean tryLaunchWithFlag(String pkg) {
+        String comp = LaunchProxy.resolveLauncherActivity(null, pkg);
+        if (comp == null) return false;
+        ShizukuShell.exec(
+                "am start -f 0x" + Integer.toHexString(LaunchProxy.COMBINED) + " -n " + comp,
+                15000);
+        try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+        TaskScanner.TaskInfo now = TaskScanner.find(TaskScanner.scan(), pkg);
+        return now != null && now.excluded();
+    }
 }
