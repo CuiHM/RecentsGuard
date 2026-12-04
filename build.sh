@@ -165,6 +165,12 @@ VC=${VERSION_CODE:-$((CUR_VC + 1))}
 VN=${VERSION_NAME:-$CUR_VN}
 echo "==> 版本 $VN ($VC)"
 
+# 直接改 Manifest：aapt2 link --version-name 参数在 Manifest 已定义时会被忽略
+if [ "$VC" != "$CUR_VC" ] || [ "$VN" != "$CUR_VN" ]; then
+    sed -i "s/android:versionCode=\"[^\"]*\"/android:versionCode=\"$VC\"/" "$MANIFEST"
+    sed -i "s/android:versionName=\"[^\"]*\"/android:versionName=\"$VN\"/" "$MANIFEST"
+fi
+
 rm -rf "$BUILD/classes" "$BUILD/dex" "$BUILD/gen"
 mkdir -p "$BUILD/classes" "$BUILD/dex"
 
