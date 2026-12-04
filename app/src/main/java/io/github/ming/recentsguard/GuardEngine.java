@@ -261,29 +261,44 @@ final class GuardEngine {
             }
         }
 
-        // ③ 轮询：task 存在 + dumpsys top 确认目标在前台，再切回（最长 4s）
-        TaskScanner.TaskInfo info = null;
+        // ③ 轮询确认目标抢前台：am start -W 已保证 task 存在，
+        //    这里只需要确认它真的在前台（不是 launcher 或跳板）。
+        //    单个 dumpsys activity activities + topResumedActivity 正则，
+        //    比原来 scanAll() + dumpsys top 两个 shell 命令轻很多。
         String pkgPfx = pkg + "/";
-        long deadline = System.currentTimeMillis() + 4000;
+        long deadline = System.currentTimeMillis() + 3000;
         shLog("poll start target=" + pkg);
+        boolean targetOnTop = false;
         while (System.currentTimeMillis() < deadline) {
-            info = TaskScanner.find(TaskScanner.scanAll(), pkg);
-            if (info != null) {
-                // task 有了，再确认它真在前台（top=目标应用，不是 launcher）
-                ShizukuShell.Result top = ShizukuShell.exec("dumpsys activity top 2>&1 | head -30");
-            shLog("poll iter info=" + (info!=null) + " topHasPkg=" + (top.ok()&&top.out!=null&&top.out.contains(pkgPfx)));
-                if (top.ok() && top.out != null && top.out.contains(pkgPfx)) {
-                    // 目标真的在前台了，停止轮询
+            ShizukuShell.Result r = ShizukuShell.exec("dumpsys activity activities");
+            if (r.out != null) {
+                // topResumedActivity=ActivityRecord{... pkg/.Activity ...}
+                String top = matchFirst(r.out,
+                        "topResumedActivity\\s*=\\s*ActivityRecord\\{[^}]*?\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
+                if (top == null) {
+                    // 旧版本兜底：mResumedActivity: ActivityRecord{...}
+                    top = matchFirst(r.out,
+                            "mResumedActivity\\s*:\\s*ActivityRecord\\{[^}]*?\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
+                }
+                if (top != null && top.startsWith(pkgPfx)) {
+                    targetOnTop = true;
                     break;
                 }
             }
-            try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(100); } catch (InterruptedException ignored) {}
         }
-        boolean targetUp = info != null && info.excluded();
-        if (info != null && !targetUp) {
-            // task 有但 flag 丢了，再补一次
+        shLog("poll done target=" + pkg + " onTop=" + targetOnTop);
+
+        // 确认 task 状态 + flag
+        List<TaskScanner.TaskInfo> tasks = TaskScanner.scanAll();
+        TaskScanner.TaskInfo info = TaskScanner.find(tasks, pkg);
+        boolean targetUp = false;
+        if (info != null && info.excluded()) {
+            targetUp = true;
+        } else if (info != null) {
+            // task 有但 flag 丢了，补一次
             LaunchProxy.setExcluded(ctx, info.taskId, true);
-            targetUp = true; // 补完就算成功
+            targetUp = true;
         }
         res.success = targetUp;
         res.detail = targetUp ? "已拉起并建立隐藏卡片" : "拉起后未建立隐藏卡片";
