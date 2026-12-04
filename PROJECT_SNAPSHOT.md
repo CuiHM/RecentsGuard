@@ -6,13 +6,13 @@
 
 - **名称**: 卡片隐形 (RecentsGuard)
 - **仓库**: https://github.com/CuiHM/RecentsGuard
-- **当前版本**: v0.1.9（已推送 GitHub，CI 构建成功，签名正确）
+- **当前版本**: v0.2.0（已推送 GitHub，CI 构建成功，签名正确）
 - **GitHub Secret**: keystore.jks 已加密存 Secrets（KEYSTORE_BASE64 / KEYSTORE_PASSWORD=recentsguard / KEY_ALIAS=rg）
 - **keystore.jks**: 在项目根目录，.gitignore 排除，证书 DN: CN=RecentsGuard, OU=Dev, O=DSH, C=CN
 - **构建方式**: `git push origin vX.X.X` → GitHub Actions 自动构建 + 解码 Secrets 签名 + 发 Release APK
 - **本地构建**: `bash build.sh`（纯 shell，无 IDE / Gradle 依赖）
 
-## 守护逻辑（v0.1.9 统一版）
+## 守护逻辑（v0.2.0 统一版）
 
 ```
 统一守护函数 GuardEngine.resurrect(ctx, pkg)：
@@ -58,7 +58,7 @@ AOSP `RecentTasks.getRecentTasksImpl()` 遍历 mTasks 时，遇到 `FLAG_ACTIVIT
 | v0.1.6 | 静默拉起（findSilentEntry）+ isProcessAlive 守护重构 + 删诊断扫描按钮 |
 | v0.1.7 | 守护名单覆盖式更新 + 删静默拉起（实测无效）+ 文案「接管」→「守护」 |
 | v0.1.8 | 修复清勾选导致覆盖丢失 + onResume 从 SP 同步守护勾选状态 |
-| v0.1.9 | 统一守护函数 resurrect（缓存前台→拉起→等5s→切回原页/goHome）+ 增强守护开关 + 已守护页四象限状态 + 手动复活按钮 + GitHub Release 自动更新 |
+| v0.2.0 | 统一守护函数 resurrect（缓存前台→拉起→等5s→切回原页/goHome）+ 增强守护开关 + 已守护页四象限状态 + 手动复活按钮 + GitHub Release 自动更新 |
 
 ## 文件结构
 
@@ -68,7 +68,7 @@ RecentsGuard/
 ├── build.sh                       # 本地可移植构建脚本（无 IDE 环境）
 ├── keystore.jks                   # 签名证书（.gitignore 排除）
 ├── README.md                      # 含证书指纹、构建流程、架构说明
-├── AndroidManifest.xml            # versionCode=19, versionName=0.1.9
+├── AndroidManifest.xml            # versionCode=19, versionName=0.2.0
 └── app/src/main/java/io/github/ming/recentsguard/
     ├── GuardEngine.java           # ★ resurrect() 统一守护 + enhancedGuard 开关 + runOnce 增强守护判断
     ├── GuardService.java          # 前台服务 + HandlerThread + 10s 轮询
