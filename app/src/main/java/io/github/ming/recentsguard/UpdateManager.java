@@ -1,6 +1,8 @@
 package io.github.ming.recentsguard;
 
+import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -20,7 +22,7 @@ import java.util.regex.Pattern;
  * GitHub Release 自动更新：
  * - 拉 latest release → 解析 tag_name 里的版本号（vX.Y.Z 格式）
  * - 比当前 versionCode → 已是最新就弹窗，不下载
- * - 有更新 → 下载 APK 到缓存目录 → Shizuku shell pm install -r 2>&1（合并 stderr）
+ * - 有更新 → 下载 APK 到缓存目录（带进度 ProgressDialog）→ Shizuku shell pm install -r 2>&1（合并 stderr）
  *         → 安装成功删 APK → 失败弹窗显示完整 stderr
  *
  * 所有终态弹 AlertDialog（成功=单按钮；失败/无更新=双按钮「去 GitHub」+「关闭」）。
@@ -101,12 +103,11 @@ final class UpdateManager {
                 return;
             }
 
-            h.post(() -> showStatus(ctx, "下载中…"));
-
-            // 4. 下载
+            // 4. 下载（带 ProgressDialog）
             File apk = new File(ctx.getCacheDir(), FILENAME);
             if (apk.exists()) apk.delete();
-            download(downloadUrl, apk);
+            downloadWithProgress(ctx, h, downloadUrl, apk);
+
             if (!apk.exists() || apk.length() < 1024) {
                 h.post(() -> showResult(ctx, "下载失败",
                         "APK 文件过小或不存在，可能是网络中断。", false));
@@ -138,6 +139,113 @@ final class UpdateManager {
             h.post(() -> showResult(ctx, "更新出错",
                     "可能是网络问题。\n\n" + t.getMessage(), false));
         }
+    }
+
+    // ---------- 带进度下载 ----------
+
+    private static void downloadWithProgress(Context ctx, Handler h, String urlStr, File out) throws Exception {
+        ProgressInfo info = new ProgressInfo();
+        final ProgressDialog[] dialogHolder = new ProgressDialog[1];
+        final long startTime = System.currentTimeMillis();
+
+        // 在主线程创建 ProgressDialog
+        h.post(() -> {
+            if (ctx instanceof Activity) {
+                Activity act = (Activity) ctx;
+                if (act.isFinishing() || (android.os.Build.VERSION.SDK_INT >= 17 && act.isDestroyed())) return;
+                ProgressDialog pd = new ProgressDialog(act);
+                pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+                pd.setCancelable(false);
+                pd.setTitle("下载更新");
+                pd.setMessage("连接中…");
+                pd.setIndeterminate(false);
+                pd.show();
+                dialogHolder[0] = pd;
+            }
+        });
+
+        URL url = new URL(urlStr);
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        c.setConnectTimeout(30000);
+        c.setReadTimeout(30000);
+        c.setRequestMethod("GET");
+        c.setRequestProperty("User-Agent", "RecentsGuard-updater/0.2");
+        int totalLen = c.getContentLength();
+        info.total = totalLen;
+
+        InputStream in = c.getInputStream();
+        FileOutputStream fos = new FileOutputStream(out);
+        byte[] buf = new byte[8192];
+        int n;
+        final long[] lastUpdate = {0};
+
+        while ((n = in.read(buf)) > 0) {
+            fos.write(buf, 0, n);
+            info.current += n;
+            long now = System.currentTimeMillis();
+            // 每 200ms 更新一次
+            if (now - lastUpdate[0] >= 200) {
+                lastUpdate[0] = now;
+                final long elapsed = now - startTime;
+                final ProgressInfo snap = info.snapshot(elapsed);
+                h.post(() -> updateDialog(dialogHolder[0], snap));
+            }
+        }
+        fos.close();
+        in.close();
+        c.disconnect();
+
+        // dismiss
+        h.post(() -> {
+            if (dialogHolder[0] != null) {
+                try { dialogHolder[0].dismiss(); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private static void updateDialog(ProgressDialog pd, ProgressInfo snap) {
+        if (pd == null) return;
+        if (snap.total > 0) {
+            // ProgressDialog.setMax/setProgress 只接受 int，apk 通常远小于 2GB 所以安全
+            int max = snap.total > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) snap.total;
+            int prog = snap.current > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) snap.current;
+            pd.setMax(max);
+            pd.setProgress(prog);
+            String pct = String.format("%.1f%%", 100.0 * snap.current / snap.total);
+            String size = formatSize(snap.current) + " / " + formatSize(snap.total);
+            String speed = formatSpeed(snap.bytesPerMs);
+            pd.setMessage(pct + "  " + size + "  " + speed);
+        } else {
+            pd.setIndeterminate(true);
+            pd.setMessage(formatSize(snap.current) + "  " + formatSpeed(snap.bytesPerMs));
+        }
+    }
+
+    /** 内部进度快照，保证 UI 线程读到一致值。 */
+    private static final class ProgressInfo {
+        long current = 0;
+        long total = 0;
+
+        ProgressInfo snapshot(long elapsedMs) {
+            ProgressInfo s = new ProgressInfo();
+            s.current = current;
+            s.total = total;
+            s.bytesPerMs = elapsedMs > 0 ? (double) current / elapsedMs : 0.0;
+            return s;
+        }
+        double bytesPerMs = 0.0;
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format("%.1f KB", bytes / 1024.0);
+        return String.format("%.2f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    private static String formatSpeed(double bytesPerMs) {
+        double bytesPerSec = bytesPerMs * 1000.0;
+        if (bytesPerSec < 1024 * 1024) return String.format("%.0f KB/s", bytesPerSec / 1024.0);
+        return String.format("%.2f MB/s", bytesPerSec / (1024.0 * 1024.0));
     }
 
     // ---------- HTTP ----------
@@ -216,30 +324,13 @@ final class UpdateManager {
         return last;
     }
 
-    private static void download(String urlStr, File out) throws Exception {
-        URL url = new URL(urlStr);
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        c.setConnectTimeout(30000);
-        c.setReadTimeout(30000);
-        c.setRequestMethod("GET");
-        c.setRequestProperty("User-Agent", "RecentsGuard-updater/0.2");
-        InputStream in = c.getInputStream();
-        FileOutputStream fos = new FileOutputStream(out);
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-        fos.close();
-        in.close();
-        c.disconnect();
-    }
-
     // ---------- UI ----------
 
     private static void showStatus(Context ctx, String s) {
         android.widget.Toast.makeText(ctx, s, android.widget.Toast.LENGTH_SHORT).show();
     }
 
-    /** 终态弹窗：成功=单按钮「知道了」；失败/无更新=双按钮「去 GitHub」+「关闭」。 */
+    /** 终态弹窗：成功=单按钮「知道了」；失败/无更新=双按钮「去 GitHub」+「关闭」。ctx 不一定是 Activity，保持原始 AlertDialog.Builder。 */
     private static void showResult(Context ctx, String title, String message, boolean success) {
         AlertDialog.Builder b = new AlertDialog.Builder(ctx)
                 .setTitle(title)

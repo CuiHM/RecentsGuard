@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.io.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,6 +29,14 @@ final class GuardEngine {
     private static final String KEY_ENHANCED_GUARD = "enhanced_guard";
 
     /** 正在执行 resurrect 的包名，防止并发重复拉起。 */
+
+    private static void shLog(String msg) {
+        try {
+            String s = msg.replace("'", " ");
+            Runtime.getRuntime().exec(new String[]{"sh", "-c",
+                "echo '[RG] " + s + "' >> /sdcard/Download/rg.log"});
+        } catch (Throwable ignored) {}
+    }
     private static final Set<String> resurrecting =
             Collections.synchronizedSet(new HashSet<>());
 
@@ -252,11 +261,24 @@ final class GuardEngine {
             }
         }
 
-        // ③ 等 5s
-        try { Thread.sleep(5000); } catch (InterruptedException ignored) {}
-
-        // 校验目标是否真的起了
-        TaskScanner.TaskInfo info = TaskScanner.find(TaskScanner.scanAll(), pkg);
+        // ③ 轮询：task 存在 + dumpsys top 确认目标在前台，再切回（最长 4s）
+        TaskScanner.TaskInfo info = null;
+        String pkgPfx = pkg + "/";
+        long deadline = System.currentTimeMillis() + 4000;
+        shLog("poll start target=" + pkg);
+        while (System.currentTimeMillis() < deadline) {
+            info = TaskScanner.find(TaskScanner.scanAll(), pkg);
+            if (info != null) {
+                // task 有了，再确认它真在前台（top=目标应用，不是 launcher）
+                ShizukuShell.Result top = ShizukuShell.exec("dumpsys activity top 2>&1 | head -30");
+            shLog("poll iter info=" + (info!=null) + " topHasPkg=" + (top.ok()&&top.out!=null&&top.out.contains(pkgPfx)));
+                if (top.ok() && top.out != null && top.out.contains(pkgPfx)) {
+                    // 目标真的在前台了，停止轮询
+                    break;
+                }
+            }
+            try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+        }
         boolean targetUp = info != null && info.excluded();
         if (info != null && !targetUp) {
             // task 有但 flag 丢了，再补一次
@@ -334,6 +356,7 @@ final class GuardEngine {
 
     private static boolean trySwitchBack(String component) {
         ShizukuShell.Result r = ShizukuShell.exec("am start -n " + component);
+        shLog("trySwitchBack cmd=am start -n " + component + " code=" + r.code + " out=" + (r.out!=null?r.out.substring(0,Math.min(200,r.out.length())):"null"));
         // am start 命令返回 0 基本就是成功
         return r.ok();
     }

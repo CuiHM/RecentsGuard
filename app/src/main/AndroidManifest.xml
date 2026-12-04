@@ -2,8 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     package="io.github.ming.recentsguard"
-    android:versionCode="28"
-    android:versionName="0.2.1">
+    android:versionCode="31"
+    android:versionName="0.3.0">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -54,6 +54,12 @@
             android:name=".ManagedActivity"
             android:exported="false"
             android:label="已接管"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="设置"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
 
         <!-- Shizuku UserService：由 Shizuku 以 shell 身份启动，

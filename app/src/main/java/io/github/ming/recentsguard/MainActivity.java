@@ -13,10 +13,12 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.view.MenuItem;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,13 +32,10 @@ import java.util.Set;
  */
 public class MainActivity extends Activity {
 
-    private static final int REQ_SHIZUKU = 1001;
-
     private TextView statusTv;
     private EditText searchEt;
     private ListView listView;
     private AppAdapter adapter;
-    private CheckBox hideSelfSwitch;
     private final List<AppEntry> all = new ArrayList<>();
 
     static final class AppEntry {
@@ -47,7 +46,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeUtil.applyBeforeSuper(this);
         super.onCreate(savedInstanceState);
+        ThemeUtil.applyAfterSuper(this);
         setContentView(buildUi());
         registerShizukuListeners();
         loadApps();
@@ -57,15 +58,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 从「已守护」页返回时同步开关真实状态
-        if (hideSelfSwitch != null) {
-            boolean saved = GuardEngine.hideSelf(this);
-            if (hideSelfSwitch.isChecked() != saved) {
-                hideSelfSwitch.setOnCheckedChangeListener(null);
-                hideSelfSwitch.setChecked(saved);
-                hideSelfSwitch.setOnCheckedChangeListener((b, c) -> onToggleHideSelf(c));
-            }
-        }
         // 从 SP 同步守护勾选状态（跨页删守护后内存要跟上）
         syncSelected();
         refreshStatus();
@@ -87,31 +79,15 @@ public class MainActivity extends Activity {
         // 让根布局自动避开状态栏/导航栏（API 35 边到边默认开启时尤其必要）
         root.setFitsSystemWindows(true);
 
-        TextView titleTv = new TextView(this);
-        titleTv.setText("卡片隐形");
-        titleTv.setTextSize(20);
-        titleTv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        titleTv.setPadding(0, 0, 0, dp(10));
-        root.addView(titleTv);
+        // 标题行：左标题 + 右设置按钮
 
         statusTv = new TextView(this);
         statusTv.setTextSize(14);
-        statusTv.setPadding(0, 0, 0, dp(8));
+        statusTv.setPadding(0, dp(10), 0, dp(8));
         root.addView(statusTv);
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        Button reqBtn = new Button(this);
-        reqBtn.setText("授权 Shizuku");
-        reqBtn.setOnClickListener(v -> {
-            if (!ShizukuShell.isBinderAlive()) {
-                toast("Shizuku 服务未运行，请先启动 Shizuku");
-                return;
-            }
-            ShizukuShell.requestPermission(REQ_SHIZUKU);
-        });
-        btnRow.addView(reqBtn, weight());
 
         Button refreshBtn = new Button(this);
         refreshBtn.setText("刷新");
@@ -134,84 +110,6 @@ public class MainActivity extends Activity {
         procBtn.setOnClickListener(v ->
                 startActivity(new Intent(this, ProcessActivity.class)));
         root.addView(procBtn);
-
-        // ---- 本应用自我隐藏开关（默认关闭） ----
-        LinearLayout selfRow = new LinearLayout(this);
-        selfRow.setOrientation(LinearLayout.HORIZONTAL);
-        selfRow.setGravity(Gravity.CENTER_VERTICAL);
-        selfRow.setPadding(0, dp(8), 0, dp(8));
-
-        LinearLayout selfTexts = new LinearLayout(this);
-        selfTexts.setOrientation(LinearLayout.VERTICAL);
-        TextView selfTitle = new TextView(this);
-        selfTitle.setText("隐藏本应用的最近任务卡片");
-        selfTitle.setTextSize(15);
-        selfTexts.addView(selfTitle);
-        TextView selfDesc = new TextView(this);
-        selfDesc.setTextSize(11);
-        selfDesc.setAlpha(0.65f);
-        selfDesc.setText("仅在切换后生效；不影响进程存活，也不需要 Shizuku");
-        selfTexts.addView(selfDesc);
-        selfRow.addView(selfTexts, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        hideSelfSwitch = new CheckBox(this);
-        hideSelfSwitch.setChecked(GuardEngine.hideSelf(this));
-        hideSelfSwitch.setOnCheckedChangeListener((b, checked) -> onToggleHideSelf(checked));
-        selfRow.addView(hideSelfSwitch);
-
-        root.addView(selfRow);
-
-        // ---- 增强守护开关（默认关闭，开启时弹确认） ----
-        LinearLayout enhRow = new LinearLayout(this);
-        enhRow.setOrientation(LinearLayout.HORIZONTAL);
-        enhRow.setGravity(Gravity.CENTER_VERTICAL);
-        enhRow.setPadding(0, dp(4), 0, dp(8));
-
-        LinearLayout enhTexts = new LinearLayout(this);
-        enhTexts.setOrientation(LinearLayout.VERTICAL);
-        TextView enhTitle = new TextView(this);
-        enhTitle.setText("增强守护");
-        enhTitle.setTextSize(15);
-        enhTexts.addView(enhTitle);
-        TextView enhDesc = new TextView(this);
-        enhDesc.setTextSize(11);
-        enhDesc.setAlpha(0.65f);
-        enhDesc.setText("目标应用进程被杀时自动拉起，会短暂闪现然后切回你之前的页面");
-        enhTexts.addView(enhDesc);
-        enhRow.addView(enhTexts, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        CheckBox enhSwitch = new CheckBox(this);
-        enhSwitch.setChecked(GuardEngine.enhancedGuard(this));
-        enhSwitch.setOnCheckedChangeListener((b, checked) -> {
-            if (checked) {
-                // 从关→开弹确认，用户点确定才真开
-                b.setOnCheckedChangeListener(null);
-                b.setChecked(false);  // 先弹回关，等确认再开
-                b.setOnCheckedChangeListener((bb, cc) -> onToggleEnhanced(bb, cc));
-                new android.app.AlertDialog.Builder(this)
-                        .setTitle("谨慎开启")
-                        .setMessage("当目标应用进程被杀时自动拉起，界面会短暂闪现，然后程序会尝试切回你之前正在使用的页面。\n\n"
-                                + "注意：系统可能在后台静默杀掉它，此时你不会有预期内的闪现。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("确定", (d, w) -> {
-                            GuardEngine.setEnhancedGuard(this, true);
-                            // UI 已设为关（上面 setChecked(false)），现在手动拉回
-                            b.setOnCheckedChangeListener(null);
-                            b.setChecked(true);
-                            b.setOnCheckedChangeListener((bb, cc) -> onToggleEnhanced(bb, cc));
-                            toast("已开启增强守护");
-                        })
-                        .show();
-            } else {
-                GuardEngine.setEnhancedGuard(this, false);
-                toast("已关闭增强守护");
-            }
-        });
-        enhRow.addView(enhSwitch);
-
-        root.addView(enhRow);
 
         searchEt = new EditText(this);
         searchEt.setHint("搜索应用");
@@ -270,11 +168,6 @@ public class MainActivity extends Activity {
         });
         root.addView(startBtn);
 
-        Button updateBtn = new Button(this);
-        updateBtn.setText("检查更新");
-        updateBtn.setOnClickListener(v -> UpdateManager.checkAndInstall(this));
-        root.addView(updateBtn);
-
         return root;
     }
 
@@ -282,48 +175,34 @@ public class MainActivity extends Activity {
         return new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     }
-    /** 本应用自我隐藏开关。 */
-    private void onToggleHideSelf(boolean checked) {
-        String err = SelfHider.apply(this, checked);
-        if (err != null) {
-            // 回滚 UI，保持与真实状态一致
-            if (hideSelfSwitch != null) {
-                hideSelfSwitch.setOnCheckedChangeListener(null);
-                hideSelfSwitch.setChecked(!checked);
-                hideSelfSwitch.setOnCheckedChangeListener((b, c) -> onToggleHideSelf(c));
-            }
-            toast("切换失败：" + err);
-            return;
-        }
-        GuardEngine.setHideSelf(this, checked);
-        if (checked) {
-            toast("已开启。本应用的卡片会在你切走后消失。\n"
-                    + "注意：本次任务已经建立，完全生效需重启一次本应用。");
-        } else {
-            toast("已关闭。卡片恢复显示（同样可能需要重启本应用才完全生效）。");
-        }
-        refreshStatus();
-    }
-
-    /** 防止监听器嵌套递归的占位回调：真正的开关逻辑在上面的 setOnCheckedChangeListener 里。 */
-    private void onToggleEnhanced(android.widget.CompoundButton b, boolean c) {
-        GuardEngine.setEnhancedGuard(this, c);
-    }
 
     private void registerShizukuListeners() {
         try {
             rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(() -> refreshStatus());
             rikka.shizuku.Shizuku.addBinderDeadListener(this::refreshStatus);
             rikka.shizuku.Shizuku.addRequestPermissionResultListener((code, grant) -> {
-                if (code == REQ_SHIZUKU) {
-                    runOnUiThread(() -> {
-                        refreshStatus();
-                        toast(grant == PackageManager.PERMISSION_GRANTED
-                                ? "已授权" : "被拒绝");
-                    });
-                }
+                runOnUiThread(() -> {
+                    refreshStatus();
+                });
             });
         } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(android.view.Menu menu) {
+        // 直接 add menu item
+        menu.add(0, 999, 0, "设置").setIcon(android.R.drawable.ic_menu_preferences)
+            .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(android.view.MenuItem item) {
+        if (item.getItemId() == 999) {
+            startActivity(new Intent(this, SettingsActivity.class));
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
     }
 
     private void refreshStatus() {
@@ -331,16 +210,13 @@ public class MainActivity extends Activity {
             StringBuilder sb = new StringBuilder();
             boolean binder = ShizukuShell.isBinderAlive();
             boolean perm = ShizukuShell.hasPermission();
+            boolean enh = GuardEngine.enhancedGuard(this);
             if (binder && perm) {
-                sb.append("模式：Shizuku（完整功能）\n");
-                sb.append("可读回状态、可后台巡检、可隐藏任意应用");
+                sb.append("模式：Shizuku（增强守护").append(enh ? "开" : "关").append("）");
             } else if (binder && !perm) {
-                sb.append("模式：待授权\n");
-                sb.append("Shizuku 已运行，请点上方按钮授权");
+                sb.append("模式：待授权（增强守护").append(enh ? "开" : "关").append("）");
             } else {
-                sb.append("模式：兜底（无 Shizuku）\n");
-                sb.append("只能隐藏你自己 —— 别人的应用做不到\n");
-                sb.append("原因：给别人的任务加 flag 必须借 shell 身份");
+                sb.append("模式：兜底（增强守护").append(enh ? "开" : "关").append("）");
             }
             Set<String> t = GuardEngine.targets(this);
             if (!t.isEmpty()) {
@@ -352,13 +228,13 @@ public class MainActivity extends Activity {
 
     /** 无 Shizuku 时点「守护」给出的引导。 */
     private void explainNoShizuku() {
-        new android.app.AlertDialog.Builder(this)
+        ThemeUtil.dialog(this)
                 .setTitle("需要 Shizuku")
                 .setMessage(
                         "隐藏其他应用的卡片，必须借 shell 身份执行启动命令，"
                                 + "普通应用没有这个权限。\n\n"
                                 + "没有 Shizuku 时，你可以：\n\n"
-                                + "1. 使用下方的「隐藏本应用的最近任务卡片」开关"
+                                + "1. 进入设置开启「隐藏本应用的最近任务卡片」开关"
                                 + "——这一项不需要 Shizuku，能隐藏本应用自己。\n\n"
                                 + "2. 安装 Shizuku 以获得完整能力。\n"
                                 + "   Shizuku 不需要 Root，通过「无线调试」即可启动，"

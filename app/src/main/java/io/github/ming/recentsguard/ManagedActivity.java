@@ -49,7 +49,9 @@ public class ManagedActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeUtil.applyBeforeSuper(this);
         super.onCreate(savedInstanceState);
+        ThemeUtil.applyAfterSuper(this);
         setContentView(buildUi());
         reload();
     }
@@ -67,12 +69,6 @@ public class ManagedActivity extends Activity {
         root.setPadding(pad, pad + statusBarHeight(), pad, pad);
         root.setFitsSystemWindows(true);
 
-        TextView title = new TextView(this);
-        title.setText("已守护");
-        title.setTextSize(20);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, 0, 0, dp(8));
-        root.addView(title);
 
         emptyTv = new TextView(this);
         emptyTv.setText("还没有守护任何应用。\n回到首页勾选应用，点「应用变更并开启巡检」。");
@@ -116,7 +112,7 @@ public class ManagedActivity extends Activity {
             toast("先勾选要取消的应用");
             return;
         }
-        new AlertDialog.Builder(this)
+        ThemeUtil.dialog(this)
                 .setTitle("取消守护")
                 .setMessage("将从守护名单移除 " + toRemove.size() + " 个应用。\n\n"
                         + "这只停止后续巡检，不会删除任何任务，也不会杀进程。\n"

@@ -78,7 +78,9 @@ public class ProcessActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeUtil.applyBeforeSuper(this);
         super.onCreate(savedInstanceState);
+        ThemeUtil.applyAfterSuper(this);
         setContentView(buildUi());
         reload();
     }
@@ -90,12 +92,6 @@ public class ProcessActivity extends Activity {
         root.setPadding(pad, pad + statusBarHeight(), pad, pad);
         root.setFitsSystemWindows(true);
 
-        TextView title = new TextView(this);
-        title.setText("后台进程");
-        title.setTextSize(20);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, 0, 0, dp(6));
-        root.addView(title);
 
         summaryTv = new TextView(this);
         summaryTv.setTextSize(12);
