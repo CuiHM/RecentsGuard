@@ -1,4 +1,4 @@
-# 卡片隐形 (RecentsGuard)
+# 后台守护 (RecentsGuard)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Version](https://img.shields.io/badge/version-0.3.1-blue.svg)](https://github.com/CuiHM/RecentsGuard/releases)
