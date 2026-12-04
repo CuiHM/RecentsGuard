@@ -290,18 +290,22 @@ final class GuardEngine {
 
     /** 读当前前台 Activity 组件名，返回 "pkg/Activity" 形式，失败返回 null。 */
     private static String captureForegroundComponent() {
-        // 方案 1：dumpsys activity activities → mResumedActivity 行
         ShizukuShell.Result r = ShizukuShell.exec("dumpsys activity activities");
-        if (r.out != null) {
-            String hit = matchComponent(
-                    r.out,
-                    "mResumedActivity:\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
-            if (hit != null) return hit;
-        }
-        // 方案 2（兜底）：dumpsys activity top → ACTIVITY 行
+        if (r.out == null) return null;
+        // 方案 1：Android 15+（API 35+）— topResumedActivity=ActivityRecord{237766013 u0 pkg/.Activity t37242}
+        String hit = matchFirst(
+                r.out,
+                "topResumedActivity\\s*=\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
+        if (hit != null) return hit;
+        // 方案 2：旧版本 — mResumedActivity: ActivityRecord{... pkg/.Activity}
+        hit = matchFirst(
+                r.out,
+                "mResumedActivity\\s*:\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
+        if (hit != null) return hit;
+        // 方案 3（兜底）：dumpsys activity top → ACTIVITY pkg/Activity ...
         r = ShizukuShell.exec("dumpsys activity top");
         if (r.out != null) {
-            String hit = matchComponent(
+            hit = matchFirst(
                     r.out,
                     "^ACTIVITY\\s+([a-zA-Z][\\w.]*/[\\w.$]+)\\b");
             if (hit != null) return hit;
@@ -309,8 +313,8 @@ final class GuardEngine {
         return null;
     }
 
-    /** 在文本里找第一个匹配正则的 pkg/Activity。 */
-    private static String matchComponent(String text, String regex) {
+    /** 在文本里找第一个匹配正则的 pkg/Activity（单行模式，不跨行）。 */
+    private static String matchFirst(String text, String regex) {
         Matcher m = Pattern.compile(regex, Pattern.MULTILINE).matcher(text);
         return m.find() ? m.group(1) : null;
     }

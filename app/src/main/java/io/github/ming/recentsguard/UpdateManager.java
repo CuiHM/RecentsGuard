@@ -3,9 +3,10 @@ package io.github.ming.recentsguard;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Handler;
-import android.os.Looper;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -16,13 +17,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * GitHub Release 自动更新：查询 latest release → 下载 APK 到缓存目录
- * → 用 Shizuku shell 身份 pm install -r → 安装完成后删除 APK。
+ * GitHub Release 自动更新：
+ * - 拉 latest release → 解析 tag_name 里的版本号（vX.Y.Z 格式）
+ * - 比当前 versionCode → 已是最新就弹窗，不下载
+ * - 有更新 → 下载 APK 到缓存目录 → Shizuku shell pm install -r 2>&1（合并 stderr）
+ *         → 安装成功删 APK → 失败弹窗显示完整 stderr
  *
- * 用 shell 身份安装可以绕过 Android 8+ 的 REQUEST_INSTALL_PACKAGES 限制，
- * 所以不需要 FileProvider。
- *
- * 所有结束状态都弹 AlertDialog：确认（去 GitHub 网页）、取消（关闭）。
+ * 所有终态弹 AlertDialog（成功=单按钮；失败/无更新=双按钮「去 GitHub」+「关闭」）。
  */
 final class UpdateManager {
 
@@ -36,7 +37,7 @@ final class UpdateManager {
 
     /** 检查更新并自动安装。所有 UI 操作在主线程。 */
     static void checkAndInstall(Context ctx) {
-        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Handler h = new Handler(android.os.Looper.getMainLooper());
         new Thread(() -> doCheck(ctx, h)).start();
     }
 
@@ -50,59 +51,74 @@ final class UpdateManager {
                         false));
                 return;
             }
+
             h.post(() -> showStatus(ctx, "检查更新中…"));
 
             // 1. 查询 latest release
-            URL apiUrl = new URL(REPO_API);
-            HttpURLConnection conn = (HttpURLConnection) apiUrl.openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(15000);
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            final int code = conn.getResponseCode();
-            if (code != 200) {
-                String bodyStr = "";
-                try { bodyStr = readAll(conn.getErrorStream()); } catch (Throwable ignored) {}
-                conn.disconnect();
-                final String finalBody = bodyStr.length() > 200 ? bodyStr.substring(0, 200) : bodyStr;
-                final String msg = "GitHub API 返回 HTTP " + code + "。\n"
-                        + (finalBody.isEmpty() ? "" : finalBody);
-                h.post(() -> showResult(ctx, "检查失败", msg, false));
+            String json;
+            try {
+                json = httpGet(REPO_API);
+            } catch (HttpFail e) {
+                String errMsg = e.status + (e.body.isEmpty() ? "" : "\n" + firstLine(e.body));
+                h.post(() -> showResult(ctx, "检查失败",
+                        "GitHub API 返回 HTTP " + errMsg + "。", false));
                 return;
             }
-            String json = readAll(conn.getInputStream());
-            conn.disconnect();
 
-            // 2. 找 APK 下载 URL
+            // 2. 解析 tag_name → 远程 versionCode
+            // tag_name 格式 "v0.2.0"，转 int 后是 X*10000 + Y*100 + Z
+            String remoteTag = extractString(json, "tag_name");
+            int remoteCode = parseTagCode(remoteTag);
+            int localCode = getLocalVersionCode(ctx);
+
+            if (remoteCode <= 0) {
+                h.post(() -> showResult(ctx, "无法解析版本",
+                        "latest release 的 tag_name 无法解析：" + remoteTag, false));
+                return;
+            }
+
+            if (remoteCode <= localCode) {
+                String remoteName = extractString(json, "tag_name");
+                String localName = ctx.getPackageName();
+                try {
+                    localName = ctx.getPackageManager().getPackageInfo(localName, 0).versionName;
+                } catch (Throwable ignored) {}
+                final String finalLocalName = localName;
+                h.post(() -> showResult(ctx, "已是最新",
+                        "当前版本：v" + finalLocalName + "\n最新版本：" + remoteName,
+                        true));
+                return;
+            }
+
+            // 3. 找 APK 下载 URL
             String downloadUrl = findApkUrl(json);
             if (downloadUrl == null) {
                 h.post(() -> showResult(ctx,
                         "没有 APK",
-                        "最新 release 里没找到可下载的 APK 文件。可能是 CI 还没构建完成。",
+                        "最新 release（" + remoteTag + "）里没找到可下载的 APK。CI 可能还没构建完。",
                         false));
                 return;
             }
 
             h.post(() -> showStatus(ctx, "下载中…"));
 
-            // 3. 下载
+            // 4. 下载
             File apk = new File(ctx.getCacheDir(), FILENAME);
             if (apk.exists()) apk.delete();
             download(downloadUrl, apk);
             if (!apk.exists() || apk.length() < 1024) {
-                h.post(() -> showResult(ctx,
-                        "下载失败",
-                        "APK 文件过小或不存在，可能是网络中断。",
-                        false));
+                h.post(() -> showResult(ctx, "下载失败",
+                        "APK 文件过小或不存在，可能是网络中断。", false));
                 return;
             }
 
             h.post(() -> showStatus(ctx, "下载完成，准备安装…"));
 
-            // 4. pm install -r
+            // 5. pm install -r —— 用 2>&1 把 stderr 合并到 stdout
             apk.setReadable(true, false);
             String path = apk.getAbsolutePath();
-            ShizukuShell.Result r = ShizukuShell.exec("pm install -r " + quote(path), 30000);
+            ShizukuShell.Result r = ShizukuShell.exec(
+                    "pm install -r " + quote(path) + " 2>&1", 30000);
             if (r.ok()) {
                 apk.delete();
                 h.post(() -> showResult(ctx,
@@ -111,51 +127,75 @@ final class UpdateManager {
                         true));
             } else {
                 String detail = firstLine(r.out);
-                h.post(() -> showResult(ctx,
-                        "安装失败",
-                        "pm install 返回错误。\n\n"
+                String codeStr = "（exit " + r.code + "）";
+                h.post(() -> showResult(ctx, "安装失败",
+                        "pm install 返回错误" + codeStr + "。\n\n"
                                 + (detail.isEmpty() ? "(无输出)" : detail),
                         false));
             }
         } catch (Throwable t) {
-            h.post(() -> showResult(ctx,
-                    "更新出错",
-                    "可能是网络问题。\n\n" + t.getMessage(),
-                    false));
+            h.post(() -> showResult(ctx, "更新出错",
+                    "可能是网络问题。\n\n" + t.getMessage(), false));
         }
     }
 
-    /** 显示状态 toast（非终态，用户不需要操作）。 */
-    private static void showStatus(Context ctx, String s) {
-        android.widget.Toast.makeText(ctx, s, android.widget.Toast.LENGTH_SHORT).show();
+    // ---------- HTTP ----------
+
+    private static class HttpFail extends Exception {
+        final int status;
+        final String body;
+        HttpFail(int s, String b) { super(); this.status = s; this.body = b; }
     }
 
-    /** 终态弹窗：确认（去 GitHub Release 网页）、取消、或者只有取消。 */
-    private static void showResult(Context ctx, String title, String message, boolean positive) {
-        AlertDialog.Builder b = new AlertDialog.Builder(ctx)
-                .setTitle(title)
-                .setMessage(message)
-                .setCancelable(true);
-        if (positive) {
-            // 成功场景：只有"知道了"，不用去 GitHub
-            b.setPositiveButton("知道了", null);
-        } else {
-            // 失败/检查不到场景：三按钮——确认(去GitHub)、取消
-            b.setPositiveButton("去 GitHub", (d, w) -> openReleasePage(ctx));
-            b.setNegativeButton("关闭", null);
+    private static String httpGet(String urlStr) throws HttpFail, Exception {
+        URL url = new URL(urlStr);
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(15000);
+        c.setRequestMethod("GET");
+        c.setRequestProperty("Accept", "application/vnd.github+json");
+        int code = c.getResponseCode();
+        if (code != 200) {
+            String body = "";
+            try { body = readAll(c.getErrorStream()); } catch (Throwable ignored) {}
+            c.disconnect();
+            throw new HttpFail(code, body.length() > 200 ? body.substring(0, 200) : body);
         }
-        b.show();
+        String json = readAll(c.getInputStream());
+        c.disconnect();
+        return json;
     }
 
-    private static void openReleasePage(Context ctx) {
+    // ---------- 版本解析 ----------
+
+    /** 把 "v0.2.0" 转成 20（数字形式方便比对）；解析失败返回 0。 */
+    private static int parseTagCode(String tag) {
+        if (tag == null) return 0;
+        Matcher m = Pattern.compile("v?(\\d+)\\.(\\d+)\\.(\\d+)").matcher(tag.trim());
+        if (!m.find()) return 0;
         try {
-            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(i);
-        } catch (Throwable ignored) {}
+            // 直接用最后一段 patch 值作为"版本号"。我们的版本都是 X.Y.Z，用 Z 递增够了。
+            // 如果有一天需要更精确，可以改成 major*10000 + minor*100 + patch。
+            return Integer.parseInt(m.group(1)) * 10000
+                    + Integer.parseInt(m.group(2)) * 100
+                    + Integer.parseInt(m.group(3));
+        } catch (Throwable t) { return 0; }
     }
 
-    // ---------- 下载/解析工具 ----------
+    private static int getLocalVersionCode(Context ctx) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            return pi.versionCode;
+        } catch (Throwable t) { return 0; }
+    }
+
+    /** 从 JSON 里提取一个顶层字符串字段，没有返回空串。 */
+    private static String extractString(String json, String key) {
+        Matcher m = Pattern.compile("\"" + key + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+        return m.find() ? m.group(1) : "";
+    }
+
+    // ---------- 下载 ----------
 
     private static String findApkUrl(String json) {
         Pattern p = Pattern.compile("\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.apk)\"");
@@ -171,7 +211,7 @@ final class UpdateManager {
         c.setConnectTimeout(30000);
         c.setReadTimeout(30000);
         c.setRequestMethod("GET");
-        c.setRequestProperty("User-Agent", "RecentsGuard-updater/0.1");
+        c.setRequestProperty("User-Agent", "RecentsGuard-updater/0.2");
         InputStream in = c.getInputStream();
         FileOutputStream fos = new FileOutputStream(out);
         byte[] buf = new byte[8192];
@@ -181,6 +221,37 @@ final class UpdateManager {
         in.close();
         c.disconnect();
     }
+
+    // ---------- UI ----------
+
+    private static void showStatus(Context ctx, String s) {
+        android.widget.Toast.makeText(ctx, s, android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    /** 终态弹窗：成功=单按钮「知道了」；失败/无更新=双按钮「去 GitHub」+「关闭」。 */
+    private static void showResult(Context ctx, String title, String message, boolean success) {
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx)
+                .setTitle(title)
+                .setMessage(message)
+                .setCancelable(true);
+        if (success) {
+            b.setPositiveButton("知道了", null);
+        } else {
+            b.setPositiveButton("去 GitHub", (d, w) -> openReleasePage(ctx));
+            b.setNegativeButton("关闭", null);
+        }
+        b.show();
+    }
+
+    private static void openReleasePage(Context ctx) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Throwable ignored) {}
+    }
+
+    // ---------- 工具 ----------
 
     private static String readAll(InputStream in) throws Exception {
         StringBuilder sb = new StringBuilder();
@@ -200,6 +271,6 @@ final class UpdateManager {
         if (s == null) return "";
         int i = s.indexOf('\n');
         String t = i < 0 ? s : s.substring(0, i);
-        return t.length() > 120 ? t.substring(0, 120) + "…" : t;
+        return t.length() > 200 ? t.substring(0, 200) + "…" : t;
     }
 }
