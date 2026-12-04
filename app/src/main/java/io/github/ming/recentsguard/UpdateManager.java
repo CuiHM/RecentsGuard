@@ -35,15 +35,24 @@ final class UpdateManager {
             "https://github.com/CuiHM/RecentsGuard/releases";
     private static final String FILENAME = "RecentsGuard.apk";
 
+    private static final java.util.concurrent.atomic.AtomicBoolean RUNNING = new java.util.concurrent.atomic.AtomicBoolean();
+
     private UpdateManager() {}
 
     /** 检查更新并自动安装。所有 UI 操作在主线程。 */
     static void checkAndInstall(Context ctx) {
+        if (!RUNNING.compareAndSet(false, true)) {
+            showStatus(ctx, "更新正在进行中");
+            return;
+        }
         final Handler h = new Handler(android.os.Looper.getMainLooper());
-        new Thread(() -> doCheck(ctx, h)).start();
+        new Thread(() -> {
+            try { doCheck(ctx, h); } finally { RUNNING.set(false); }
+        }).start();
     }
 
     private static void doCheck(Context ctx, Handler h) {
+        File apk = new File(ctx.getCacheDir(), FILENAME);
         try {
             if (!ShizukuShell.isAvailable()) {
                 h.post(() -> showResult(ctx,
@@ -104,7 +113,6 @@ final class UpdateManager {
             }
 
             // 4. 下载（带 ProgressDialog）
-            File apk = new File(ctx.getCacheDir(), FILENAME);
             if (apk.exists()) apk.delete();
             downloadWithProgress(ctx, h, downloadUrl, apk);
 
@@ -116,16 +124,13 @@ final class UpdateManager {
 
             h.post(() -> showStatus(ctx, "下载完成，准备安装…"));
 
-            // 5. pm install -r —— 用 2>&1 把 stderr 合并到 stdout
-            apk.setReadable(true, false);
-            String path = apk.getAbsolutePath();
-            ShizukuShell.Result r = ShizukuShell.exec(
-                    "pm install -r " + quote(path) + " 2>&1", 30000);
-            if (r.ok()) {
+            // Stream bytes as the application; shell never opens our private cache path.
+            ShizukuShell.Result r = installFromStream(apk);
+            if (r.ok() && r.out.trim().equals("Success")) {
                 apk.delete();
                 h.post(() -> showResult(ctx,
                         "安装成功",
-                        "新版本已安装，系统会自动重启应用。",
+                        "新版本已安装，如应用退出请手动重新打开。",
                         true));
             } else {
                 String detail = firstLine(r.out);
@@ -137,7 +142,37 @@ final class UpdateManager {
             }
         } catch (Throwable t) {
             h.post(() -> showResult(ctx, "更新出错",
-                    "可能是网络问题。\n\n" + t.getMessage(), false));
+                    "下载或安装失败。\n\n" + t.getMessage(), false));
+        } finally {
+            apk.delete();
+        }
+    }
+
+    private static ShizukuShell.Result installFromStream(File apk) throws Exception {
+        Process process = (Process) ShizukuShell.newProcessMethod().invoke(null,
+                new String[]{"sh", "-c", "pm install -r -S " + apk.length() + " 2>&1"}, null, null);
+        if (process == null) throw new java.io.IOException("无法启动安装进程");
+        java.util.concurrent.ScheduledExecutorService timer =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        timer.schedule(() -> process.destroy(), 120, java.util.concurrent.TimeUnit.SECONDS);
+        try {
+            // Read output concurrently so installer errors cannot block the input writer.
+            java.util.concurrent.FutureTask<String> output = new java.util.concurrent.FutureTask<>(
+                    () -> readAll(process.getInputStream()));
+            Thread reader = new Thread(output, "Update-install-output");
+            reader.setDaemon(true);
+            reader.start();
+            try (InputStream input = new java.io.FileInputStream(apk);
+                 java.io.OutputStream sink = process.getOutputStream()) {
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = input.read(buffer)) != -1) sink.write(buffer, 0, count);
+            }
+            int code = process.waitFor();
+            return new ShizukuShell.Result(code, output.get(5, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            timer.shutdownNow();
+            process.destroy();
         }
     }
 
@@ -170,11 +205,12 @@ final class UpdateManager {
         c.setReadTimeout(30000);
         c.setRequestMethod("GET");
         c.setRequestProperty("User-Agent", "RecentsGuard-updater/0.2");
+        try {
         int totalLen = c.getContentLength();
         info.total = totalLen;
 
-        InputStream in = c.getInputStream();
-        FileOutputStream fos = new FileOutputStream(out);
+        try (InputStream in = c.getInputStream();
+             FileOutputStream fos = new FileOutputStream(out)) {
         byte[] buf = new byte[8192];
         int n;
         final long[] lastUpdate = {0};
@@ -191,8 +227,9 @@ final class UpdateManager {
                 h.post(() -> updateDialog(dialogHolder[0], snap));
             }
         }
-        fos.close();
-        in.close();
+        }
+        if (totalLen >= 0 && info.current != totalLen) throw new java.io.IOException("下载不完整");
+        } finally {
         c.disconnect();
 
         // dismiss
@@ -201,6 +238,7 @@ final class UpdateManager {
                 try { dialogHolder[0].dismiss(); } catch (Throwable ignored) {}
             }
         });
+        }
     }
 
     private static void updateDialog(ProgressDialog pd, ProgressInfo snap) {
@@ -332,6 +370,8 @@ final class UpdateManager {
 
     /** 终态弹窗：成功=单按钮「知道了」；失败/无更新=双按钮「去 GitHub」+「关闭」。ctx 不一定是 Activity，保持原始 AlertDialog.Builder。 */
     private static void showResult(Context ctx, String title, String message, boolean success) {
+        if (!(ctx instanceof Activity) || ((Activity) ctx).isFinishing()
+                || ((Activity) ctx).isDestroyed()) return;
         AlertDialog.Builder b = new AlertDialog.Builder(ctx)
                 .setTitle(title)
                 .setMessage(message)

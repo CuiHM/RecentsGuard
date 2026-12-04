@@ -49,7 +49,7 @@ final class ShizukuShell {
     }
 
     /** 反射拿 private 的 Shizuku.newProcess —— 它在我们的 APK 内，不受隐藏 API 限制。 */
-    private static Method newProcessMethod() throws Exception {
+    static Method newProcessMethod() throws Exception {
         if (sNewProcess == null) {
             Method m = Shizuku.class.getDeclaredMethod(
                     "newProcess", String[].class, String[].class, String.class);
