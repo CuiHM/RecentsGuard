@@ -292,15 +292,28 @@ final class GuardEngine {
     private static String captureForegroundComponent() {
         ShizukuShell.Result r = ShizukuShell.exec("dumpsys activity activities");
         if (r.out == null) return null;
-        // 方案 1：Android 15+（API 35+）— topResumedActivity=ActivityRecord{237766013 u0 pkg/.Activity t37242}
+        // 方案 1：Android 15+（API 35+）— topResumedActivity=ActivityRecord{... pkg/.Activity ...}
+        // ActivityRecord{ hash u0 pkg/.Activity taskId }
+        // 用非贪婪 [^}]*? 避免把 pkg 也吞掉
         String hit = matchFirst(
                 r.out,
-                "topResumedActivity\\s*=\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
+                "topResumedActivity\\s*=\\s*ActivityRecord\\{[^}]*?\\s([a-zA-Z][\\w.]*/[\\w.$]+)\\s");
+        if (hit == null) {
+            // 尝试末尾空格后没更多内容的场景
+            hit = matchFirst(
+                    r.out,
+                    "topResumedActivity\\s*=\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)\\}");
+        }
         if (hit != null) return hit;
         // 方案 2：旧版本 — mResumedActivity: ActivityRecord{... pkg/.Activity}
         hit = matchFirst(
                 r.out,
-                "mResumedActivity\\s*:\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)");
+                "mResumedActivity\\s*:\\s*ActivityRecord\\{[^}]*?\\s([a-zA-Z][\\w.]*/[\\w.$]+)\\s");
+        if (hit == null) {
+            hit = matchFirst(
+                    r.out,
+                    "mResumedActivity\\s*:\\s*ActivityRecord\\{[^}]*\\s([a-zA-Z][\\w.]*/[\\w.$]+)\\}");
+        }
         if (hit != null) return hit;
         // 方案 3（兜底）：dumpsys activity top → ACTIVITY pkg/Activity ...
         r = ShizukuShell.exec("dumpsys activity top");

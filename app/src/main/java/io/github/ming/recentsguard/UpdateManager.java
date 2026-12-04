@@ -65,27 +65,28 @@ final class UpdateManager {
                 return;
             }
 
-            // 2. 解析 tag_name → 远程 versionCode
-            // tag_name 格式 "v0.2.0"，转 int 后是 X*10000 + Y*100 + Z
+            // 2. 比版本：直接比 versionName（major.minor.patch 数值），不碰 Android versionCode
             String remoteTag = extractString(json, "tag_name");
-            int remoteCode = parseTagCode(remoteTag);
-            int localCode = getLocalVersionCode(ctx);
-
-            if (remoteCode <= 0) {
+            String remoteName = stripTagPrefix(remoteTag);
+            if (remoteName.isEmpty()) {
                 h.post(() -> showResult(ctx, "无法解析版本",
-                        "latest release 的 tag_name 无法解析：" + remoteTag, false));
+                        "latest release 的 tag_name 为空", false));
                 return;
             }
+            String localName;
+            try {
+                localName = ctx.getPackageManager()
+                        .getPackageInfo(ctx.getPackageName(), 0).versionName;
+            } catch (Throwable t) {
+                localName = "";
+            }
 
-            if (remoteCode <= localCode) {
-                String remoteName = extractString(json, "tag_name");
-                String localName = ctx.getPackageName();
-                try {
-                    localName = ctx.getPackageManager().getPackageInfo(localName, 0).versionName;
-                } catch (Throwable ignored) {}
-                final String finalLocalName = localName;
+            int cmp = compareVersions(remoteName, localName);
+            if (cmp <= 0) {
+                final String finalLocal = localName;
+                final String finalRemote = remoteTag;
                 h.post(() -> showResult(ctx, "已是最新",
-                        "当前版本：v" + finalLocalName + "\n最新版本：" + remoteName,
+                        "当前版本：v" + finalLocal + "\n最新版本：" + finalRemote,
                         true));
                 return;
             }
@@ -168,25 +169,35 @@ final class UpdateManager {
 
     // ---------- 版本解析 ----------
 
-    /** 把 "v0.2.0" 转成 20（数字形式方便比对）；解析失败返回 0。 */
-    private static int parseTagCode(String tag) {
-        if (tag == null) return 0;
-        Matcher m = Pattern.compile("v?(\\d+)\\.(\\d+)\\.(\\d+)").matcher(tag.trim());
-        if (!m.find()) return 0;
-        try {
-            // 直接用最后一段 patch 值作为"版本号"。我们的版本都是 X.Y.Z，用 Z 递增够了。
-            // 如果有一天需要更精确，可以改成 major*10000 + minor*100 + patch。
-            return Integer.parseInt(m.group(1)) * 10000
-                    + Integer.parseInt(m.group(2)) * 100
-                    + Integer.parseInt(m.group(3));
-        } catch (Throwable t) { return 0; }
+    /** 去掉 v 前缀，"v0.2.0" → "0.2.0"。 */
+    private static String stripTagPrefix(String tag) {
+        if (tag == null) return "";
+        return tag.trim().startsWith("v") ? tag.trim().substring(1) : tag.trim();
     }
 
-    private static int getLocalVersionCode(Context ctx) {
+    /**
+     * 按 major.minor.patch 数值比较两个版本字符串。
+     * 返回负数=a<b, 正数=a>b, 0=相等。格式不对当 0 处理。
+     */
+    private static int compareVersions(String a, String b) {
+        int[] pa = parseVersionParts(a);
+        int[] pb = parseVersionParts(b);
+        for (int i = 0; i < 3; i++) {
+            if (pa[i] != pb[i]) return pa[i] - pb[i];
+        }
+        return 0;
+    }
+
+    private static int[] parseVersionParts(String v) {
         try {
-            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
-            return pi.versionCode;
-        } catch (Throwable t) { return 0; }
+            String[] s = v.trim().split("\\.");
+            int[] out = new int[3];
+            for (int i = 0; i < 3 && i < s.length; i++) {
+                String num = s[i].replaceAll("\\D", "");
+                out[i] = num.isEmpty() ? 0 : Integer.parseInt(num);
+            }
+            return out;
+        } catch (Throwable t) { return new int[]{0, 0, 0}; }
     }
 
     /** 从 JSON 里提取一个顶层字符串字段，没有返回空串。 */
